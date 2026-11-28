@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# On the Kuzya container, run as root against a fresh extraction of git archive.
+# Arguments are the extracted tree, the revision, and the expected installed revision.
+set -euo pipefail
+src=${1:?extracted release directory}
+rev=${2:?release commit}
+base=${3:?previous commit}
+live=/opt/ai-dev-kanban
+[[ $(systemctl show hermes-gateway -p User --value) == hermes ]]
+exec 9>/run/lock/ratchet-install.lock
+flock -n 9
+[[ $rev =~ ^[a-f0-9]{40}$ && $base == "$(cat "$live/DEPLOYED_REVISION")" ]]
+[[ -f "$src/hermes/install.py" && "$(readlink -f "$src")" != "$live" ]]
+home=/home/hermes
+python3 -c 'import json; assert json.load(open("/home/hermes/.hermes/gateway_state.json"))["active_agents"] == 0'
+install_profiles() {
+    runuser -u hermes -- "$home/.hermes/hermes-agent/venv/bin/python" "$1/hermes/install.py" \
+        --workspace "$home/.hermes/ai-dev/workspace" --profile default:planner --profile coder:coder --profile reviewer:reviewer
+}
+previous=$(mktemp -d /opt/ratchet-previous.XXXXXX)
+echo "$rev" > "$src/DEPLOYED_REVISION"
+chown -R hermes:hermes "$src"
+systemctl stop hermes-gateway
+mv "$live" "$previous/source"
+if mv "$src" "$live" && install_profiles "$live" && systemctl start hermes-gateway; then
+    echo "Installed $rev, previous release at $previous/source"
+else
+    if [[ -d $live ]]; then mv "$live" "$previous/failed"; fi
+    mv "$previous/source" "$live"
+    install_profiles "$live"
+    systemctl start hermes-gateway
+    exit 1
+fi
