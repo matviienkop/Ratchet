@@ -60,8 +60,8 @@ def queue(state, rnd, outcome):
 
 
 def diversity(rnd):
-    providers = [slot.get("runtime", {}).get("provider") for slot in rnd.get("panel", {}).values()
-                 if slot.get("status") == "ok"]
+    providers = [review_routes.vendor(slot.get("runtime", {}).get("model"), slot.get("runtime", {}).get("provider"))
+                 for slot in rnd.get("panel", {}).values() if slot.get("status") == "ok"]
     down = [slot for slot in rnd.get("panel", {}).values() if slot.get("status") == "unavailable"
             and slot.get("error_class") in review_routes.EXTERNAL]
     if len(providers) == 1 and providers[0] and down:
@@ -72,7 +72,11 @@ def diversity(rnd):
 
 
 def switch(state, rnd, slot, previous, route):
-    source, target = previous.get("model"), route["model"]
+    source = previous.get("model")
+    target = route["model"]
+    if source == target:
+        source = f"{source} ({previous.get('provider')})"
+        target = f"{target} ({review_routes.provider(route)})"
     fingerprint = f"route-{rnd['n']}-{slot}-{source}-{target}"
     if fingerprint in rnd.get("route_messages", []):
         return

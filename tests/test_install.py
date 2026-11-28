@@ -278,3 +278,57 @@ class Helpers(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SubscriptionFallbackScript(unittest.TestCase):
+    def run_script(self, *args, fail_lane=None):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        root = Path(scratch.name)
+        (root / "hermes").mkdir()
+        (root / "ai_dev").symlink_to(ROOT / "ai_dev")
+        (root / "hermes" / "enable-subscription-fallback.sh").write_bytes(
+            (ROOT / "hermes" / "enable-subscription-fallback.sh").read_bytes())
+        (root / "hermes" / "availability-fallback.py").write_text("")
+        (root / "bin").mkdir()
+        log = root / "calls.jsonl"
+        hermes = root / "bin" / "hermes"
+        hermes.write_text(f"""#!{sys.executable}
+import json, sys
+args = sys.argv[1:]
+with open({str(log)!r}, "a") as out:
+    out.write(json.dumps(args) + "\\n")
+if "get" in args:
+    if {fail_lane!r} and args[:2] == ["-p", {fail_lane!r}]:
+        sys.exit(1)
+    print("warning line on stdout")
+    print({{"coder": "gpt-6.2-astra", "reviewer": "gpt-6-astra"}}.get(args[1] if args[0] == "-p" else "", "gpt-6.2-sol"))
+""")
+        hermes.chmod(0o755)
+        env = {**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}"}
+        done = subprocess.run(["sh", str(root / "hermes" / "enable-subscription-fallback.sh"), "/hermes-src", *args],
+                              env=env, capture_output=True, text=True)
+        calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+        return done, {tuple(c[:2]) if c[0] == "-p" else ("default",): json.loads(c[-1]) for c in calls if "set" in c}
+
+    def test_subscriptions_only_by_default(self):
+        done, chains = self.run_script()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(set(map(len, chains.values())), {1})
+
+    def test_openrouter_follows_each_lane_model_and_the_peer(self):
+        done, chains = self.run_script("--openrouter")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([f["model"] for f in chains[("-p", "coder")]],
+                         ["claude-opus-5-5", "openai/gpt-6.2-astra", "anthropic/claude-opus-5.5"])
+        self.assertEqual([f["provider"] for f in chains[("default",)]],
+                         ["claude-subscription-directsdk-experimental", "openrouter", "openrouter"])
+        self.assertEqual(chains[("default",)][1]["model"], "openai/gpt-6.2-sol")
+
+    def test_an_unreadable_lane_changes_no_profile(self):
+        done, chains = self.run_script("--openrouter", fail_lane="coder")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(chains, {})
+
+    def test_unknown_flag_is_refused(self):
+        self.assertEqual(self.run_script("--other")[0].returncode, 2)

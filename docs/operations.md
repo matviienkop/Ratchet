@@ -21,8 +21,9 @@ Installation is in [INSTALL.md](../INSTALL.md). This page covers the policy file
 | `pr_ci` | none | For PR-only delivery, `{repository, branch, ci_workflow}` pins the GitHub repository, target branch and Actions workflow checked by `release check-pr`. |
 | `review.max_rounds` | 5 | Legacy ceiling, retained as an additional ceiling on the shared attempt limit. |
 | `review.reviewer` | `reviewer` | Profile the coder hands the card to. |
-| `review.panel` | OpenAI Astra through Hermes and Anthropic Opus through Claude Code | Two subprocess reviewers. Each entry supplies name, argv, output type, model and optional focus. |
+| `review.panel` | OpenAI Astra through Hermes and Anthropic Opus through Claude Code | Two subprocess reviewers. Each entry supplies name, argv, output type, model, optional provider and focus. |
 | `review.panel_required` | true | Wait for every panel reviewer before settling. |
+| `review.openrouter` | false | Follow each panel route with the same model through OpenRouter after the subscription route. Needs OpenRouter credentials in Hermes. |
 | `review.confirm_timeout` | 600 | Seconds per reproduction run. |
 
 A card can add checks in its contract. It cannot remove policy checks.

@@ -1068,6 +1068,190 @@ class Panel(CardCase):
         saved["reason"] = "exit 1: segmentation fault"
         self.assertIsNone(review_routes.reserve(state, config, rnd, slot, set()))
 
+    def test_openrouter_route_is_attested_by_its_own_provider(self):
+        members = self.strict_panel(usage={"provider": "openrouter"})
+        members[0]["provider"] = "openrouter"
+        self.set_policy(review={"panel": members, "panel_required": True, "author_model": "writer"})
+        review.brief(self.card, self.repo)
+        result = review.panel(self.card, self.repo)
+        self.assertEqual([p["status"] for p in result["panel"]], ["ok", "ok"], result)
+        self.assertEqual(result["provider_diversity"], "cross-provider")
+        self.assertEqual(self.card.load()["rounds"][0]["panel"]["astra"]["runtime"]["provider"], "openrouter")
+        self.assertEqual(review.panel(self.card, self.repo)["panel"], [])
+
+    def openrouter_receipt(self, usage):
+        members = self.strict_panel(usage=usage)
+        members[0]["provider"] = "openrouter"
+        self.set_policy(review={"panel": members, "panel_required": True, "author_model": "writer"})
+        review.brief(self.card, self.repo)
+        return review.panel(self.card, self.repo)["panel"][0]["error_class"]
+
+    def test_openrouter_route_treats_a_subscription_receipt_as_its_outage(self):
+        self.assertEqual(self.openrouter_receipt({"provider": "openai-codex"}), "provider_unavailable")
+
+    def test_openrouter_route_rejects_a_substituted_model(self):
+        self.assertEqual(self.openrouter_receipt({"provider": "openrouter", "model": "someone-else"}), "attestation")
+
+    def test_subscription_outage_retries_the_same_model_through_openrouter(self):
+        members = self.strict_panel()
+        primary = Path(members[0]["argv"][1])
+        text = primary.read_text()
+        backup = self.reviewer("astra-router", text.replace('"provider":"openai-codex"', '"provider":"openrouter"')
+                               .replace('"a1"', '"router-session"'))
+        primary.write_text(text.replace("print(json.dumps(report))",
+                                        "print('HTTP 429 subscription quota', file=sys.stderr); sys.exit(3)"))
+        members[0]["fallbacks"] = [{"model": "astra", "provider": "openrouter", "tier": "frontier",
+                                    "output": "hermes-usage", "argv": backup["argv"]}]
+        self.set_policy(review={"panel": members, "panel_required": True, "author_model": "writer"})
+        review.brief(self.card, self.repo)
+        result = review.panel(self.card, self.repo)
+        self.assertEqual([r["status"] for r in result["panel"]], ["ok", "ok"], result)
+        self.assertEqual(result["provider_diversity"], "cross-provider")
+        attempts = self.card.load()["rounds"][0]["panel_attempts"]["astra"]
+        self.assertEqual([(a["model"], a["provider"], a.get("error_class")) for a in attempts],
+                         [("astra", "openai-codex", "quota"), ("astra", "openrouter", None)])
+        self.assertEqual(attempts[-1]["runtime"]["session_id"], "router-session")
+        self.assertEqual(review.settle(self.card, self.repo)["outcome"], "accept")
+
+    def test_route_providers_are_validated(self):
+        from ai_dev import review_routes
+        hermes = ["hermes", "--provider", "openai-codex", "-m", "gpt-6-astra"]
+        base = {"name": "a", "model": "gpt-6-astra", "output": "hermes-usage", "argv": hermes}
+        router = {"model": "openai/gpt-6-astra", "provider": "openrouter", "tier": "frontier", "output": "hermes-usage",
+                  "argv": ["hermes", "--provider", "openrouter", "-m", "openai/gpt-6-astra"]}
+        review_routes.validate({**base, "fallbacks": [router]})
+        for broken in ({**router, "provider": "openai-codex"},
+                       {**router, "argv": hermes},
+                       {k: v for k, v in router.items() if k != "provider"}):
+            with self.subTest(peer=broken), self.assertRaises(CardError):
+                review_routes.validate({**base, "fallbacks": [broken]})
+        with self.assertRaisesRegex(CardError, "same provider"):
+            review_routes.validate({**base, "fallbacks": [router, {**router, "argv": router["argv"][:]}]})
+        with self.assertRaisesRegex(CardError, "Claude Code"):
+            review_routes.validate({"name": "o", "model": "claude-opus-5-5", "output": "claude-json",
+                                    "provider": "openrouter", "argv": ["claude"]})
+
+    def test_openrouter_option_follows_each_subscription_route_with_the_same_model(self):
+        from ai_dev import review_routes
+        self.set_policy(review={"panel": policy.DEFAULTS["review"]["panel"], "panel_required": True, "openrouter": True})
+        config = policy.load()["review"]
+        self.assertEqual(policy.DEFAULTS["review"]["panel"][0]["fallbacks"][0]["model"], "claude-fable-5-2")
+        astra, opus = config["panel"]
+        chain = lambda slot: [(r["model"], review_routes.provider(r)) for r in review_routes.routes(slot)]
+        self.assertEqual(chain(astra), [("gpt-6-astra", "openai-codex"), ("openai/gpt-6-astra", "openrouter"),
+                                        ("claude-fable-5-2", "anthropic"), ("anthropic/claude-fable-5.2", "openrouter"),
+                                        ("gpt-6.2-sol", "openai-codex"), ("openai/gpt-6.2-sol", "openrouter")])
+        self.assertEqual(chain(opus)[:2], [("claude-opus-5-5", "anthropic"), ("anthropic/claude-opus-5.5", "openrouter")])
+        self.assertIn("--provider", review_routes.routes(opus)[1]["argv"])
+        self.assertEqual(review_routes.routes(opus)[1]["argv"][3:6], ["openrouter", "-m", "anthropic/claude-opus-5.5"])
+        state = {"log": []}
+        # Claude Code is not logged in: the same Opus answers through OpenRouter.
+        rnd = {"panel": {opus["name"]: {"error_class": "auth", "status": "unavailable", "provider": "anthropic",
+                                        "model": "claude-opus-5-5"}},
+               "panel_attempts": {opus["name"]: [{"model": "claude-opus-5-5", "provider": "anthropic"}]}}
+        route = review_routes.reserve(state, config, rnd, opus, set())
+        self.assertEqual((route["model"], review_routes.provider(route)), ("anthropic/claude-opus-5.5", "openrouter"))
+        rnd["panel"][opus["name"]] = {"error_class": "quota", "status": "unavailable", "provider": "openrouter",
+                                      "model": route["model"]}
+        rnd["panel_attempts"][opus["name"]].append({"model": route["model"], "provider": "openrouter"})
+        self.assertEqual(review_routes.reserve(state, config, rnd, opus, set())["model"], "gpt-6.2-sol")
+        # An OpenRouter Opus author still excludes Opus from review on every provider.
+        state = {"log": [{"event": "model.attempt", "lane": "coder", "model": "anthropic/claude-opus-5.5"}]}
+        rnd = {"panel": {opus["name"]: {"error_class": "identity_conflict"}}}
+        self.assertEqual(review_routes.reserve(state, config, rnd, opus, set())["model"], "gpt-6.2-sol")
+
+    def test_openrouter_option_keeps_malformed_panels_as_policy_errors(self):
+        for fallbacks in ("x", ["x"]):
+            with self.subTest(fallbacks=fallbacks):
+                self.set_policy(review={"openrouter": True, "panel": [
+                    {"name": "a", "model": "gpt-6-astra", "argv": ["hermes"], "fallbacks": fallbacks}]})
+                with self.assertRaises(CardError):
+                    policy.load()
+
+    def test_openrouter_option_is_off_by_default_and_must_be_boolean(self):
+        self.assertEqual(policy.load()["review"]["panel"], [])
+        self.assertFalse(policy.DEFAULTS["review"]["openrouter"])
+        self.set_policy(review={"openrouter": "yes"})
+        with self.assertRaisesRegex(CardError, "openrouter must be true or false"):
+            policy.load()
+
+    def test_provider_diversity_counts_model_vendors_not_gateways(self):
+        from ai_dev import review_summary
+        ok = lambda model, provider: {"status": "ok", "runtime": {"model": model, "provider": provider}}
+        same_vendor = {"panel": {"a": ok("claude-fable-5-2", "anthropic"), "b": ok("anthropic/claude-opus-5.5", "openrouter")}}
+        self.assertEqual(review_summary.diversity(same_vendor), "degraded")
+        both_gateway = {"panel": {"a": ok("openai/gpt-6-astra", "openrouter"), "b": ok("anthropic/claude-opus-5.5", "openrouter")}}
+        self.assertEqual(review_summary.diversity(both_gateway), "cross-provider")
+
+    def test_malformed_peer_and_provider_values_are_policy_errors(self):
+        from ai_dev import review_routes
+        base = {"name": "a", "model": "gpt-6-astra", "output": "hermes-usage",
+                "argv": ["hermes", "--provider", "openai-codex", "-m", "gpt-6-astra"]}
+        router = {"model": "openai/gpt-6-astra", "provider": "openrouter", "tier": "frontier", "output": "hermes-usage",
+                  "argv": ["/usr/bin/hermes", "--provider=openrouter", "-m", "openai/gpt-6-astra"]}
+        review_routes.validate({**base, "fallbacks": [router]})
+        for peers in (["openrouter"], [{**router, "provider": ["openrouter"]}],
+                      [{**router, "argv": ["hermes", "-m", "openai/gpt-6-astra"]}],
+                      [{**router, "argv": ["hermes", "--provider=openai-codex", "-m", "openai/gpt-6-astra"]}]):
+            with self.subTest(peers=peers), self.assertRaises(CardError):
+                review_routes.validate({**base, "fallbacks": peers})
+
+    def test_refusal_skips_the_same_model_through_a_gateway(self):
+        from ai_dev import review_routes
+        self.set_policy(review={"panel": policy.DEFAULTS["review"]["panel"], "panel_required": True, "openrouter": True})
+        config = policy.load()["review"]
+        astra = config["panel"][0]
+        rnd = {"panel": {astra["name"]: {"error_class": "provider_refused", "status": "unavailable",
+                                         "provider": "openai-codex", "model": "gpt-6-astra"}}}
+        self.assertEqual(review_routes.reserve({"log": []}, config, rnd, astra, set())["model"], "claude-fable-5-2")
+        rnd["panel"][astra["name"]]["error_class"] = "quota"
+        self.assertEqual(review_routes.reserve({"log": []}, config, rnd, astra, set())["model"], "openai/gpt-6-astra")
+        # The refusal still counts after a later attempt on another model fails.
+        rnd["panel"][astra["name"]] = {"error_class": "quota", "status": "unavailable", "provider": "anthropic",
+                                       "model": "claude-fable-5-2"}
+        rnd["panel_attempts"] = {astra["name"]: [
+            {"model": "gpt-6-astra", "provider": "openai-codex", "error_class": "provider_refused"},
+            {"model": "claude-fable-5-2", "provider": "anthropic", "error_class": "quota"}]}
+        self.assertEqual(review_routes.reserve({"log": []}, config, rnd, astra, set())["model"], "anthropic/claude-fable-5.2")
+        rnd["panel_attempts"][astra["name"]].append(
+            {"model": "anthropic/claude-fable-5.2", "provider": "openrouter", "error_class": "quota"})
+        rnd["panel"][astra["name"]] = {"error_class": "quota", "status": "unavailable", "provider": "openrouter",
+                                       "model": "anthropic/claude-fable-5.2"}
+        self.assertEqual(review_routes.reserve({"log": []}, config, rnd, astra, set())["model"], "gpt-6.2-sol")
+
+    def test_retry_of_an_invalid_gateway_answer_keeps_its_provider(self):
+        members = self.strict_panel()
+        primary = Path(members[0]["argv"][1])
+        text = primary.read_text()
+        backup = self.reviewer("astra-router", text.replace('"provider":"openai-codex"', '"provider":"openrouter"')
+                               .replace("print(json.dumps(report))", "print('not json')"))
+        primary.write_text(text.replace("print(json.dumps(report))",
+                                        "print('HTTP 429 subscription quota', file=sys.stderr); sys.exit(3)"))
+        members[0]["fallbacks"] = [{"model": "astra", "provider": "openrouter", "tier": "frontier",
+                                    "output": "hermes-usage", "argv": backup["argv"]}]
+        self.set_policy(review={"panel": members, "panel_required": True, "author_model": "writer"})
+        review.brief(self.card, self.repo)
+        result = review.panel(self.card, self.repo)
+        self.assertEqual(result["panel"][0]["error_class"], "invalid_report", result)
+        state = self.card.load()
+        switches = [e for e in state["log"] if e["event"] == "panel.fallback"]
+        self.assertEqual([(e["source"], e["target"]) for e in switches], [("astra (openai-codex)", "astra (openrouter)")])
+        attempts = state["rounds"][0]["panel_attempts"]["astra"]
+        self.assertEqual([(a["provider"], a.get("error_class")) for a in attempts],
+                         [("openai-codex", "quota"), ("openrouter", "invalid_report")])
+
+    def test_openrouter_unknown_model_is_unavailable(self):
+        from ai_dev import review_routes
+        member = {"output": "hermes-usage", "model": "anthropic/claude-opus-5.5", "provider": "openrouter"}
+        done = subprocess.CompletedProcess([], 2, b"", b"HTTP 400: anthropic/claude-opus-5.5 is not a valid model ID")
+        self.assertEqual(review_routes.runner_failure(done, member, Path("missing"))[0], "provider_unavailable")
+
+    def test_openrouter_credit_errors_are_quota(self):
+        from ai_dev import review_routes
+        member = {"output": "hermes-usage", "model": "openai/gpt-6-astra", "provider": "openrouter"}
+        done = subprocess.CompletedProcess([], 2, b"", b"Error code: 402 - Insufficient credits")
+        self.assertEqual(review_routes.runner_failure(done, member, Path("missing"))[0], "quota")
+
     def test_malformed_successful_model_output_cannot_trigger_fallback(self):
         self.panel_with_fallback(failure="malformed")
         review.brief(self.card, self.repo)
