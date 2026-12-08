@@ -4,6 +4,7 @@ import hashlib
 import json
 
 from . import severity
+from . import texts
 from .store import record
 from . import review_routes
 
@@ -25,28 +26,28 @@ def queue(state, rnd, outcome):
         return
     rnd.setdefault("summaries", []).append(fingerprint)
     record(state, "review.round-summary", summary_id=fingerprint, **payload)
-    decisions = {"accept": "принято", "changes": "нужны исправления", "owner": "решение владельца",
-                 "incomplete": "ревью не завершено"}
-    lines = [f"Ревью · раунд {rnd['n']} · {decisions.get(outcome, outcome)}",
-             f"Замечаний в отчётах этого раунда: {len(entries)}."]
+    known = outcome in ("accept", "changes", "owner", "incomplete")
+    lines = [texts.text("round.header", n=rnd["n"], decision=texts.text(f"decision.{outcome}") if known else outcome),
+             texts.text("round.findings", count=len(entries))]
     if payload["provider_diversity"] == "degraded":
-        lines.append("Оба независимых ревьювера от одного провайдера: " + ", ".join(str(m) for m in payload["models"].values()) + ".")
+        lines.append(texts.text("round.same-provider", models=", ".join(str(m) for m in payload["models"].values())))
     if payload["provider_diversity"] == "single-reviewer" and outcome != "incomplete":
-        lines.append("Ревью одним ревьюером: провайдер второго недоступен. " + "; ".join(
+        lines.append(texts.text("round.single-reviewer", details="; ".join(
             f"{name}: {slot.get('reason', '')}" for name, slot in sorted(rnd["panel"].items())
-            if slot.get("status") != "ok")[:400])
+            if slot.get("status") != "ok")[:400]))
     elif missing:
-        lines.append("Нет отчёта от " + ", ".join(missing) + ".")
+        lines.append(texts.text("round.missing", names=", ".join(missing)))
     for index, entry in enumerate(entries, 1):
         lines.append(f"{index}. [{entry['severity']}] {entry['title']} · {entry['status']} ({entry['key']})")
         if entry.get("location"):
-            lines.append(f"Место: {entry['location']}")
+            lines.append(texts.text("finding.location", location=entry["location"]))
         for name, rating in sorted(entry["ratings"].items()):
-            lines.append(f"{name}: {rating['class']}, важность {rating['severity']}, уверенность {rating['confidence']}. {rating['impact']}")
+            lines.append(texts.text("finding.rating", name=name, kind=rating["class"], severity=rating["severity"],
+                                    confidence=rating["confidence"], impact=rating["impact"]))
         if decision := entry.get("assessment"):
-            lines.append(f"Координатор: {decision['impact']} · {decision['evidence']['path']}")
+            lines.append(texts.text("finding.coordinator", impact=decision["impact"], path=decision["evidence"]["path"]))
     if payload["blocking"]:
-        lines.append("Требуют исправления: " + ", ".join(payload["blocking"]))
+        lines.append(texts.text("round.blocking", keys=", ".join(payload["blocking"])))
     # At most 1,800 Unicode codepoints (3,600 UTF-16 units) plus the card header.
     # Bound the header separately so even maximal card/board IDs fit Telegram's message limit.
     chunks, text = [], "\n".join(lines)
@@ -60,8 +61,8 @@ def queue(state, rnd, outcome):
 
 
 def diversity(rnd):
-    providers = [slot.get("runtime", {}).get("provider") for slot in rnd.get("panel", {}).values()
-                 if slot.get("status") == "ok"]
+    providers = [review_routes.vendor(slot.get("runtime", {}).get("model"), slot.get("runtime", {}).get("provider"))
+                 for slot in rnd.get("panel", {}).values() if slot.get("status") == "ok"]
     down = [slot for slot in rnd.get("panel", {}).values() if slot.get("status") == "unavailable"
             and slot.get("error_class") in review_routes.EXTERNAL]
     if len(providers) == 1 and providers[0] and down:
@@ -72,7 +73,11 @@ def diversity(rnd):
 
 
 def switch(state, rnd, slot, previous, route):
-    source, target = previous.get("model"), route["model"]
+    source = previous.get("model")
+    target = route["model"]
+    if source == target:
+        source = f"{source} ({previous.get('provider')})"
+        target = f"{target} ({review_routes.provider(route)})"
     fingerprint = f"route-{rnd['n']}-{slot}-{source}-{target}"
     if fingerprint in rnd.get("route_messages", []):
         return
@@ -80,5 +85,5 @@ def switch(state, rnd, slot, previous, route):
     record(state, "panel.fallback", round=rnd["n"], reviewer=slot, source=source, target=target,
            reason=previous["reason"], error_class=previous["error_class"])
     record(state, "review.summary-message", round=rnd["n"], part=1, parts=1,
-           text=f"Ревью, раунд {rnd['n']} · {slot}: {source} → {target}. Причина: {previous['reason']}",
+           text=texts.text("route.switch", n=rnd["n"], slot=slot, source=source, target=target, reason=previous["reason"]),
            delivery={"status": "pending", "id": fingerprint})

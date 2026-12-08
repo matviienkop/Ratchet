@@ -1,0 +1,90 @@
+import importlib.util
+import json
+import os
+from pathlib import Path
+import tempfile
+import sys
+import unittest
+from unittest.mock import patch
+
+try:
+    sys.path.insert(0, "/opt/hermes")
+    import hermes_yaml as yaml
+except ImportError:
+    yaml = None
+
+
+@unittest.skipUnless(yaml, "Run these tests with the Hermes image and its hermes_yaml module")
+class ContainerConfig(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("container_config", Path(__file__).resolve().parents[1] / "docker/configure.py")
+        self.config = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.config)
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.config.DATA = self.root
+        env = {"HERMES_HOME": str(self.root), "RATCHET_PROFILES": "default:planner coder:coder"}
+        for name in ("AI_DEV_HOME", "AI_DEV_WORKSPACE", "CLAUDE_CONFIG_DIR", "CODEX_HOME",
+                     "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "TERMINAL_CWD"):
+            env[name] = str(self.root / name.lower())
+        self.addCleanup(patch.stopall)
+        patch.dict(os.environ, env, clear=True).start()
+
+    def test_overlay_preserves_state_and_reapplies_on_restart(self):
+        config = self.root / "config.yaml"
+        config.write_text("model:\n  default: old\n  provider: configured\ncustom: retained\n")
+        auth = self.root / "auth.json"
+        auth.write_text('{"token":"refreshed"}')
+        os.environ["RATCHET_CONFIG_JSON"] = json.dumps({"model": {"default": "new"}})
+        os.environ["RATCHET_PROFILE_CONFIG_JSON"] = json.dumps({"coder": {"model": {"default": "coder"}}})
+        self.config.configure()
+        result = yaml.safe_load(config.read_text())
+        self.assertEqual(result["model"], {"default": "new", "provider": "configured"})
+        self.assertEqual(result["custom"], "retained")
+        self.assertFalse(result["kanban"]["auto_decompose"])
+        self.assertEqual(config.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(yaml.safe_load((self.root / "profiles/coder/config.yaml").read_text())["model"]["default"], "coder")
+        os.environ["RATCHET_CONFIG_JSON"] = '{"model":{"default":"updated"}}'
+        self.config.configure()
+        self.assertEqual(yaml.safe_load(config.read_text())["model"]["default"], "updated")
+        self.assertEqual(auth.read_text(), '{"token":"refreshed"}')
+
+    def test_environment_owns_mcp_servers(self):
+        config = self.root / "config.yaml"
+        config.write_text("mcp_servers:\n  old:\n    url: http://old\n  kept:\n    url: http://x\n"
+                          "    headers:\n      Authorization: Bearer ${GONE}\n")
+        os.environ["RATCHET_CONFIG_JSON"] = "{}"
+        os.environ["RATCHET_PROFILE_CONFIG_JSON"] = json.dumps(
+            {"default": {"mcp_servers": {"kept": {"url": "http://127.0.0.1:8002/mcp"}}}})
+        self.config.configure()
+        self.assertEqual(yaml.safe_load(config.read_text())["mcp_servers"],
+                         {"kept": {"url": "http://127.0.0.1:8002/mcp"}})
+        coder = self.root / "profiles/coder/config.yaml"
+        coder.parent.mkdir(parents=True, exist_ok=True)
+        coder.write_text("mcp_servers:\n  manual:\n    url: http://manual\n")
+        self.config.configure()
+        self.assertEqual(yaml.safe_load(coder.read_text())["mcp_servers"], {"manual": {"url": "http://manual"}})
+
+    def test_rejects_invalid_input_before_writes(self):
+        for value in ('[]', '{"secret":"do-not-print",', 'null'):
+            with self.subTest(value=value), patch.dict(os.environ, {"RATCHET_CONFIG_JSON": value}):
+                with self.assertRaises(ValueError) as error:
+                    self.config.configure()
+                self.assertNotIn("do-not-print", str(error.exception))
+                self.assertFalse((self.root / "config.yaml").exists())
+
+    def test_rejects_state_outside_volume_and_symlink_escape(self):
+        with patch.dict(os.environ, {"AI_DEV_WORKSPACE": "/tmp/not-persistent"}):
+            with self.assertRaises(ValueError):
+                self.config.configure()
+        (self.root / "escape").symlink_to("/tmp", target_is_directory=True)
+        with patch.dict(os.environ, {"AI_DEV_WORKSPACE": str(self.root / "escape/repo")}):
+            with self.assertRaises(ValueError):
+                self.config.configure()
+
+    def test_rejects_unknown_profile_and_traversal(self):
+        for env in ({"RATCHET_PROFILE_CONFIG_JSON": '{"typo":{}}'},
+                    {"RATCHET_PROFILES": "../outside:coder"}):
+            with patch.dict(os.environ, env), self.assertRaises(ValueError):
+                self.config.configure()

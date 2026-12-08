@@ -10,8 +10,8 @@ set -eu
 
 case "${RATCHET_INSTALL:-1}" in
     0|false|FALSE|no|NO)
-        echo "[ratchet] RATCHET_INSTALL is off, leaving the volume as it is"
-        exit 0
+        echo "[ratchet] Remove RATCHET_INSTALL=0; container startup must install the image version" >&2
+        exit 1
         ;;
 esac
 
@@ -23,7 +23,9 @@ WORKSPACE="${AI_DEV_WORKSPACE:-$HERMES_HOME/ai-dev/workspace}"
 # Drop to the hermes user unless the container already runs as it.
 as_hermes() { if [ "$(id -u)" = 0 ]; then s6-setuidgid hermes "$@"; else "$@"; fi; }
 
+[ "$HERMES_HOME" = /opt/data ] || { echo "Set HERMES_HOME=/opt/data" >&2; exit 1; }
 cd "$HERMES_HOME"
+as_hermes /opt/hermes/.venv/bin/python /opt/ratchet/docker/configure.py --validate-only
 args=""
 for item in $PROFILES; do
     name="${item%%:*}"
@@ -34,12 +36,33 @@ for item in $PROFILES; do
     args="$args --profile $item"
 done
 
+as_hermes /opt/hermes/.venv/bin/python /opt/ratchet/docker/configure.py
 as_hermes mkdir -p "$WORKSPACE"
 # shellcheck disable=SC2086
-as_hermes python3 /opt/ratchet/hermes/install.py \
-    --hermes-root "$HERMES_HOME" --workspace "$WORKSPACE" --enable $args
+# Skills edited by the agent since the last start (its self-improvement step) are copied aside first, so
+# the lessons are not lost when the image's copy replaces them; an operator folds the useful ones back.
+EDITS="$HERMES_HOME/skill-edits/$(date -u +%Y%m%dT%H%M%SZ)"
+report=$(as_hermes python3 /opt/ratchet/hermes/install.py \
+    --hermes-root "$HERMES_HOME" --workspace "$WORKSPACE" --enable --keep-edits "$EDITS" $args)
+printf '%s\n' "$report" | python3 -c '
+import json, sys
+report = json.load(sys.stdin)
+if any(p.get("plugin") != "enabled" for p in report["profiles"]):
+    sys.exit("[ratchet] plugin activation failed; inspect hermes plugins list before restarting")
+'
 
 # The dispatcher would split triaged cards into new ones with an auxiliary model.
 as_hermes hermes config set kanban.auto_decompose false >/dev/null
 
+# Running conversations keep the system prompt they started with. A new image or a changed SOUL.md has
+# just been installed, so ask every continuing session of every profile to rebuild its prompt from the
+# current sources on its next turn; history is kept. A failure here must not stop the bot from starting.
+for item in $PROFILES; do
+    name="${item%%:*}"
+    if [ "$name" = default ]; then set --; else set -- -p "$name"; fi
+    as_hermes hermes "$@" sessions refresh-prompts >/dev/null 2>&1 \
+        || echo "[ratchet] could not refresh session prompts for profile $name" >&2
+done
+
+if [ -d "$EDITS" ]; then echo "[ratchet] agent skill edits from before this start are kept in $EDITS"; fi
 echo "[ratchet] revision $(cat /opt/ratchet/REVISION) installed for:$args"

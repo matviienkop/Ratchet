@@ -1,0 +1,118 @@
+{
+  "policy": {
+    "defaults": {
+      "review": {
+        "openrouter": true,
+        "panel": [
+          {
+            "name": "openai-sol",
+            "model": "gpt-6.2-sol",
+            "output": "hermes-usage",
+            "focus": "Trace user-visible contracts, callers, compatibility and test assertions.",
+            "argv": [
+              "hermes",
+              "--safe-mode",
+              "--provider",
+              "openai-codex",
+              "-m",
+              "gpt-6.2-sol",
+              "--reasoning",
+              "medium",
+              "-t",
+              "file"
+            ],
+            "fallbacks": [
+              {
+                "model": "claude-opus-5-5",
+                "output": "claude-json",
+                "tier": "frontier",
+                "argv": [
+                  "claude",
+                  "-p",
+                  "--safe-mode",
+                  "--restricted",
+                  "--strict-mcp-config",
+                  "--tools",
+                  "Read,Grep,Glob",
+                  "--no-session-persistence",
+                  "--model",
+                  "claude-opus-5-5",
+                  "--effort",
+                  "medium",
+                  "--output-format",
+                  "json"
+                ]
+              }
+            ]
+          },
+          {
+            "name": "anthropic-fable",
+            "model": "claude-fable-5-2",
+            "output": "claude-json",
+            "focus": "Trace failure paths, state, concurrency, permissions and recovery.",
+            "argv": [
+              "claude",
+              "-p",
+              "--safe-mode",
+              "--restricted",
+              "--strict-mcp-config",
+              "--tools",
+              "Read,Grep,Glob",
+              "--no-session-persistence",
+              "--model",
+              "claude-fable-5-2",
+              "--effort",
+              "medium",
+              "--output-format",
+              "json"
+            ],
+            "fallbacks": [
+              {
+                "model": "claude-opus-5-5",
+                "output": "claude-json",
+                "tier": "frontier",
+                "argv": [
+                  "claude",
+                  "-p",
+                  "--safe-mode",
+                  "--restricted",
+                  "--strict-mcp-config",
+                  "--tools",
+                  "Read,Grep,Glob",
+                  "--no-session-persistence",
+                  "--model",
+                  "claude-opus-5-5",
+                  "--effort",
+                  "medium",
+                  "--output-format",
+                  "json"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "coder": {
+    "model": {
+      "provider": "openai-codex",
+      "default": "gpt-6.2-astra",
+      "base_url": "https://chatgpt.com/backend-api/codex"
+    },
+    "fallback_providers": [
+      {
+        "provider": "openrouter",
+        "model": "openai/gpt-6.2-astra"
+      },
+      {
+        "provider": "anthropic",
+        "model": "claude-opus-5-5"
+      },
+      {
+        "provider": "openrouter",
+        "model": "anthropic/claude-opus-5.5"
+      }
+    ]
+  }
+}
