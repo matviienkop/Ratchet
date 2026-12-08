@@ -1,0 +1,63 @@
+# Replace the image revision and create ratchet-secrets and ratchet-registry
+# in the target namespace before applying this example.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ratchet-config
+data:
+  RATCHET_PROFILES: "default:planner coder:coder reviewer:reviewer"
+  RATCHET_CONFIG_JSON: |
+    {"model":{"provider":"openai-codex","default":"gpt-6.2-astra"}}
+  RATCHET_PROFILE_CONFIG_JSON: |
+    {"coder":{"model":{"default":"gpt-6.2-sol"}}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ratchet-data
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 50Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ratchet
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: ratchet
+  template:
+    metadata:
+      labels:
+        app: ratchet
+    spec:
+      terminationGracePeriodSeconds: 120
+      imagePullSecrets:
+        - name: ratchet-registry
+      containers:
+        - name: ratchet
+          image: ghcr.io/OWNER/ratchet-bot:hermes-0.23.6-ratchet-REPLACE_WITH_REVISION
+          envFrom:
+            - configMapRef:
+                name: ratchet-config
+            - secretRef:
+                name: ratchet-secrets
+          volumeMounts:
+            - name: data
+              mountPath: /opt/data
+            - name: policy
+              mountPath: /etc/ai-dev
+              readOnly: true
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: ratchet-data
+        - name: policy
+          configMap:
+            name: ratchet-policy

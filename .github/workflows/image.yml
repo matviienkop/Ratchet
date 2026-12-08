@@ -1,6 +1,6 @@
 name: Image
 
-# Builds the bot image from the newest Hermes Agent release and this repository,
+# Builds the bot image from the configured Hermes Agent release and this repository,
 # runs the smoke test, and publishes to the GitHub Container Registry.
 # A pull request builds without publishing, and only when it touches the image definition:
 # the unit tests for every pull request run in tests.yml.
@@ -14,6 +14,10 @@ on:
       - "docker/**"
       - "hermes/**"
       - "stands/**"
+      - "docs/**"
+      - "examples/**"
+      - "README.md"
+      - "INSTALL.md"
       - ".dockerignore"
       - ".github/workflows/image.yml"
   pull_request:
@@ -22,14 +26,14 @@ on:
       - ".dockerignore"
       - ".github/workflows/image.yml"
   schedule:
-    # Once a day, to pick up a new Hermes release. The build is skipped when the
+    # Once a day, ensure the configured Hermes release has an image. The build is skipped when the
     # image for the current Hermes release and commit already exists.
     - cron: "17 5 * * *"
   workflow_dispatch:
     inputs:
       hermes_version:
         description: Hermes release tag, or "latest" for the newest release
-        default: latest
+        default: v0.23.6
         required: true
 
 permissions:
@@ -43,11 +47,13 @@ jobs:
   image:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
     permissions:
       contents: read
       packages: write
     env:
-      HERMES_VERSION: ${{ inputs.hermes_version || 'latest' }}
+      HERMES_VERSION: ${{ inputs.hermes_version || 'v0.23.6' }}
       SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}
       PUBLISH: ${{ github.event_name != 'pull_request' }}
     steps:
@@ -58,6 +64,10 @@ jobs:
 
       - name: Name the image
         run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/ratchet-bot" >> "$GITHUB_ENV"
+
+      - name: Tag the build produces
+        id: tag
+        run: echo "tag=hermes-${HERMES_VERSION#v}-ratchet-$(git rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Log in to the registry
         if: env.PUBLISH == 'true'
@@ -80,3 +90,56 @@ jobs:
       - name: Disk space
         if: always()
         run: df -h / | tail -1
+
+  builder:
+    # The toolchain image the Ratchet bot runs builds and tests in (docker/builder).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      tag: ${{ steps.name.outputs.tag }}
+    permissions:
+      contents: read
+      packages: write
+    env:
+      PUBLISH: ${{ github.event_name != 'pull_request' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Name the image
+        id: name
+        run: |
+          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/ratchet-builder" >> "$GITHUB_ENV"
+          echo "TAG=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_ENV"
+          echo "tag=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Skip an existing image
+        if: github.event_name == 'schedule'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GITHUB_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          if docker manifest inspect "$IMAGE:$TAG" >/dev/null 2>&1; then echo "SKIP=true" >> "$GITHUB_ENV"; fi
+
+      - name: Build
+        if: env.SKIP != 'true'
+        run: |
+          docker build --label "org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}" \
+            --label "org.opencontainers.image.revision=$TAG" -t "$IMAGE:$TAG" docker/builder
+
+      - name: Smoke test
+        if: env.SKIP != 'true'
+        run: |
+          docker run --rm --entrypoint bash "$IMAGE:$TAG" -ec '
+            java -version; mvn -v; node -v; fnm list; corepack --version; uv --version
+            uv python find 3.12; uv python find 3.13
+            gitleaks version; kustomize version; kubeconform -v; actionlint --version; shellcheck --version
+            docker --version; docker compose version; python3 -I -c "import ast; ast.parse(open(\"/opt/builder/builderd.py\").read())"'
+
+      - name: Publish
+        if: env.SKIP != 'true' && env.PUBLISH == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GITHUB_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$TAG"
+          echo "Published $(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$TAG")" | tee -a "$GITHUB_STEP_SUMMARY"

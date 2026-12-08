@@ -28,6 +28,21 @@ fallback = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fallback)
 
 
+class PluginActivation(unittest.TestCase):
+    def test_retried_only_after_configuration_conflict(self):
+        for error, expected in [
+            ("plugin configuration changed while preparing publication; retry", "enabled"),
+            ("dependency conflict", "failed"),
+        ]:
+            with self.subTest(error=error), patch.object(install.shutil, "which", return_value="hermes"), patch.object(
+                install.subprocess, "run", side_effect=[
+                    subprocess.CompletedProcess([], 1, "", error), subprocess.CompletedProcess([], 0, "", "")
+                ]
+            ) as run:
+                self.assertIn(expected, install.enable_plugin("coder"))
+                self.assertEqual(run.call_count, 2 if expected == "enabled" else 1)
+
+
 class Context:
     def __init__(self):
         self.hooks = {}
@@ -140,6 +155,21 @@ class Install(unittest.TestCase):
         self.assertEqual(json.loads(done.stdout)["version"], "2.0.0")
         from ai_dev.analytics import workflow_fingerprint
         self.assertEqual((self.root / "prefix/ai_dev/workflow.sha256").read_text().strip(), workflow_fingerprint())
+
+    def test_skill_edits_are_kept_before_the_fresh_copy(self):
+        self.assertEqual(self.run_install(), 0)
+        skill = self.hermes / "skills/software-development/ai-dev-planner/SKILL.md"
+        skill.write_text(skill.read_text() + "\nA lesson the agent wrote.\n")
+        (skill.parent / "notes.md").write_text("new file\n")
+        edits = self.root / "edits"
+        self.assertEqual(self.run_install("--keep-edits", str(edits)), 0)
+        kept = edits / "default" / "ai-dev-planner"
+        self.assertIn("A lesson the agent wrote.", (kept / "SKILL.md").read_text())
+        self.assertEqual((kept / "notes.md").read_text(), "new file\n")
+        self.assertNotIn("A lesson the agent wrote.", skill.read_text())
+        self.assertFalse((edits / "coder").exists())
+        self.assertEqual(self.run_install("--keep-edits", str(self.root / "edits2")), 0)
+        self.assertFalse((self.root / "edits2").exists())
 
     def test_onboarding_tools_get_the_workspace_default(self):
         self.assertEqual(self.run_install("--workspace", str(self.root / "projects")), 0)

@@ -20,6 +20,8 @@ import tempfile
 
 SOURCE = Path(__file__).resolve().parent.parent
 MARKER, OWNER = ".ai-dev-managed", "ai-dev\n"
+# Skill files an agent edited, copied aside by this run before the fresh copy replaced them.
+kept = []
 ROLES = ("planner", "coder", "reviewer")
 TOOLS = ("ai-dev-card", "ai-dev", "ai-dev-discover", "ai-dev-analyze", "ai-dev-style-default", "ai-dev-incident", "ai-dev-tracker")
 SKILLS = {"planner": ("ai-dev-planner", "project-onboarding", "ai-dev-repair", "ai-dev-research", "unslop"),
@@ -61,8 +63,24 @@ def preflight(prefix, bin_dir, profiles):
             owned(home / "skills" / "software-development" / skill)
 
 
-def replace_tree(source, destination, extra=None):
-    """Swap a managed directory for a fresh copy. A directory we did not create is never overwritten."""
+def edited_files(staged, destination):
+    """Files of an installed tree that differ from what this install would write: an agent's own edits."""
+    if not destination.is_dir():
+        return []
+    changed = []
+    for path in sorted(destination.rglob("*")):
+        relative = path.relative_to(destination)
+        if not path.is_file() or path.name == MARKER or "__pycache__" in relative.parts:
+            continue
+        fresh = staged / relative
+        if not fresh.is_file() or fresh.read_bytes() != path.read_bytes():
+            changed.append(relative)
+    return changed
+
+
+def replace_tree(source, destination, extra=None, keep_edits=None):
+    """Swap a managed directory for a fresh copy. A directory we did not create is never overwritten.
+    With keep_edits, files the agent changed since the last install are first copied there."""
     owned(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
     staged = Path(tempfile.mkdtemp(prefix=".ai-dev-stage-", dir=destination.parent))
@@ -72,6 +90,12 @@ def replace_tree(source, destination, extra=None):
         for name, content in (extra or {}).items():
             (target / name).write_text(content)
         (target / MARKER).write_text(OWNER)
+        if keep_edits is not None:
+            for relative in edited_files(target, destination):
+                saved = keep_edits / relative
+                saved.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(destination / relative, saved)
+                kept.append(str(saved))
         if destination.exists():
             shutil.rmtree(destination)
         target.rename(destination)
@@ -108,7 +132,7 @@ def profile_home(root, name):
     return home
 
 
-def install_profile(home, role, prefix, bin_dir):
+def install_profile(home, role, prefix, bin_dir, keep_edits=None):
     replace_tree(SOURCE / "hermes" / "plugin" / "ai-dev-gate", home / "plugins" / "ai-dev-gate",
                  extra={"prefix": str(prefix) + "\n", "role": role + "\n"})
     note = (f"\nThe ai-dev commands are in `{bin_dir}`. If a command is not found, call it by that path or start "
@@ -116,7 +140,8 @@ def install_profile(home, role, prefix, bin_dir):
     for skill in SKILLS[role]:
         source = SOURCE / "hermes" / "skills" / skill
         replace_tree(source, home / "skills" / "software-development" / skill,
-                     extra=None if skill in PLAIN else {"SKILL.md": (source / "SKILL.md").read_text() + note})
+                     extra=None if skill in PLAIN else {"SKILL.md": (source / "SKILL.md").read_text() + note},
+                     keep_edits=None if keep_edits is None else keep_edits / skill)
     return [skill for skill in SKILLS[role]]
 
 
@@ -137,6 +162,8 @@ def enable_plugin(name):
     argv = [hermes, *([] if name == "default" else ["-p", name]), "plugins", "enable", "ai-dev-gate"]
     try:
         done = subprocess.run(argv, capture_output=True, text=True, timeout=120)
+        if done.returncode and "plugin configuration changed while preparing publication; retry" in (done.stderr + done.stdout):
+            done = subprocess.run(argv, capture_output=True, text=True, timeout=120)
     except (OSError, subprocess.TimeoutExpired) as error:
         return f"`{shlex.join(argv)}` did not finish: {error}"
     return "enabled" if done.returncode == 0 else f"`{shlex.join(argv)}` failed: {(done.stderr or done.stdout).strip()[-300:]}"
@@ -153,7 +180,10 @@ def main(argv=None):
                         help="Root of registered projects for the onboarding tools (sets their AI_DEV_WORKSPACE default).")
     parser.add_argument("--enable", action="store_true", help="Run `hermes plugins enable ai-dev-gate` for each profile.")
     parser.add_argument("--remove-legacy", action="store_true", help="Delete the ai-dev 1.x plugin and skills from each profile.")
+    parser.add_argument("--keep-edits", type=Path, metavar="DIR",
+                        help="Before replacing a skill, copy the files an agent edited since the last install into DIR.")
     args = parser.parse_args(argv)
+    kept.clear()
     try:
         profiles = []
         for item in args.profile:
@@ -170,12 +200,14 @@ def main(argv=None):
         report = {"prefix": str(prefix), "bin": str(bin_dir), "profiles": []}
         for name, role, home in profiles:
             entry = {"profile": name, "role": role, "home": str(home),
-                     "skills": install_profile(home, role, prefix, bin_dir)}
+                     "skills": install_profile(home, role, prefix, bin_dir,
+                                               args.keep_edits.expanduser() / name if args.keep_edits else None)}
             if args.remove_legacy:
                 entry["removed_legacy"] = remove_legacy(home)
             if args.enable:
                 entry["plugin"] = enable_plugin(name)
             report["profiles"].append(entry)
+        report["kept_edits"] = kept
         report["next"] = [
             "Enable the plugin in each profile (unless --enable did): hermes -p NAME plugins enable ai-dev-gate",
             "Write the policy file and check it: ai-dev-card doctor",

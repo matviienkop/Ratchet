@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # Build the Ratchet bot image: an official Hermes Agent release plus this repository.
 #
-#   docker/build.sh                       newest Hermes release, tag ratchet-bot:...
-#   HERMES_VERSION=v0.23.4 docker/build.sh
+#   docker/build.sh                       pinned Hermes release, tag ratchet-bot:...
+#   HERMES_VERSION=v0.23.6 docker/build.sh
 #   IMAGE=ghcr.io/acme/ratchet-bot docker/build.sh --push
 #
 # Environment:
-#   HERMES_VERSION   Hermes release tag, or "latest" (default) for the newest GitHub release
+#   HERMES_VERSION   Hermes release tag, default v0.23.6; "latest" resolves the newest GitHub release
 #   HERMES_IMAGE     base image repository (default nousresearch/hermes-agent)
 #   HERMES_REPO      GitHub repository whose releases name the version (default NousResearch/hermes-agent)
 #   IMAGE            name of the image to build (default ratchet-bot)
-#   CLAUDE_CODE_VERSION  npm version of Claude Code, empty to leave it out (default latest)
+#   CLAUDE_CODE_VERSION  npm version of Claude Code, empty to leave it out (default 2.1.332)
 #   SOURCE_URL       repository URL for the image's source label; a registry uses it to link the package
 #   GITHUB_TOKEN     optional, used only to ask GitHub for the newest release
 # Options:
@@ -33,7 +33,7 @@ done
 
 hermes_image=${HERMES_IMAGE:-nousresearch/hermes-agent}
 hermes_repo=${HERMES_REPO:-NousResearch/hermes-agent}
-hermes_version=${HERMES_VERSION:-latest}
+hermes_version=${HERMES_VERSION:-v0.23.6}
 image=${IMAGE:-ratchet-bot}
 
 if [ "$hermes_version" = latest ]; then
@@ -68,7 +68,7 @@ docker build --pull \
     --build-arg "HERMES_IMAGE=${hermes_image}" \
     --build-arg "HERMES_VERSION=${hermes_version}" \
     --build-arg "RATCHET_REVISION=${revision}" \
-    --build-arg "CLAUDE_CODE_VERSION=${CLAUDE_CODE_VERSION-latest}" \
+    --build-arg "CLAUDE_CODE_VERSION=${CLAUDE_CODE_VERSION-2.1.332}" \
     --build-arg "SOURCE_URL=${SOURCE_URL:-}" \
     --tag "$tag" --tag "${image}:latest" \
     "$root"
