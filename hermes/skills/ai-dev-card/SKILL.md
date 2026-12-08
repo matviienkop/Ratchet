@@ -106,3 +106,4 @@ For `delivery: pr` with `pr_ci`, run `ai-dev-card release check-pr --pr URL` whi
 For a user-facing or recovery change, open the selected journey and its project recipe. Before starting anything, prove the target is the authorized test instance. Verify the running build, exercise the public interface, and record the resulting state and side effects. Give the reviewer the run ID, build/tree, expected and observed result and evidence paths. A missing prerequisite is an incomplete proof. Preserve the evidence when cleaning up this run.
 
 For installed appliance recovery acceptance, load [the project recipe](references/appliance-recovery.md).
+

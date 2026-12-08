@@ -1,16 +1,8 @@
 """Record role-model availability without copying provider payloads into the card."""
+from . import texts
 from .store import record
 
-REASONS = {
-    "billing": "провайдер сообщил об исчерпании средств или квоты",
-    "rate_limit": "достигнут лимит запросов или квоты",
-    "upstream_rate_limit": "достигнут лимит вышестоящего провайдера",
-    "overloaded": "модель перегружена", "server_error": "сбой сервиса",
-    "timeout": "провайдер не ответил вовремя", "model_not_found": "модель недоступна",
-    "model_entitlement": "модель недоступна по подписке", "auth": "ошибка авторизации",
-    "auth_permanent": "провайдер отклонил авторизацию",
-    "content_policy_blocked": "фильтр безопасности провайдера отклонил запрос",
-}
+REASONS = texts.REASONS["ru"]  # the reasons that are reported; texts.reason() gives the wording
 
 
 def failure(card, lane, model, provider, session, reason, status):
@@ -38,7 +30,7 @@ def attempt(card, lane, model, provider, session):
         routes[lane] = route
         record(state, "model.attempt", lane=lane, **route)
         if old and old["provider"] != provider and old["session"] == session:
-            text = (f"{lane}: {old['model']} ({old['provider']}) недоступна — {REASONS[old['reason']]}. "
-                    f"Переключаюсь на {model} ({provider}).")
+            text = texts.text("model.switch", lane=lane, model=old["model"], provider=old["provider"],
+                              reason=texts.reason(old["reason"]), new_model=model, new_provider=provider)
             record(state, "model.switch", lane=lane, previous=old, current=route, text=text,
                    delivery={"status": "pending", "id": f"m{len(state['log']) + 1}"})

@@ -126,6 +126,28 @@ Verify the account's model catalog and test a short turn for each peer. Install 
 
 This optional integration applies a checksum-checked guard to the native fallback handler. The chain is used in two cases: the provider is unavailable (quota, rate limit, overload, server error, timeout, missing model, authentication), or its safety filter refused the request. A refused request goes to the peer unchanged; it is never reworded to pass the same filter. Hermes also asks for the chain without naming a reason after an empty or malformed response, a provider rate-limit notice and a content filter that ended the reply; the guard lets those through. A failure with any other named reason stays with the primary model. A review panel slot follows the same rule: a refusal moves the slot to its approved peer on another provider, and with no peer left the round may settle with a single reviewer. Configure gateway systemd `ExecStartPre=/usr/bin/python3 /path/to/ai-dev/hermes/availability-fallback.py /path/to/hermes-agent` to check the guard at startup. Requalify the handler when upgrading Hermes before enabling fallback on another revision. Card workers record API route attempts and classified failures from the Hermes API request hooks. The review panel has separate reservations and runtime model checks.
 
+### Subscriptions and OpenRouter on Hermes 0.23.4
+
+Hermes 0.23.4 serves Claude subscriptions through its `anthropic` provider. It reads the Claude Code login from `$CLAUDE_CONFIG_DIR/.credentials.json`, so one `claude` login covers both the Claude Code review route and the `anthropic` lane fallback. A deployment keeps its lane routes in its `ratchet-config.json`, for example the Codex subscription first, then the Claude subscription, then the same models through OpenRouter. Hermes skips a fallback whose provider has no credentials. The availability guard above is checksum-pinned to Hermes 0.21.5 and is not applied on 0.23.4, so the native chain switches on any failure Hermes treats as a fallback trigger. Card workers still record the model that actually answered, and review excludes that family.
+
+### Container images
+
+`docker/kubernetes.yaml` is an example Deployment. This repository builds the two images it runs:
+
+- `ratchet-bot` (`docker/Dockerfile`) also carries `docker/token-broker.py` for the `tokens` sidecar and the
+  `builder` client. The broker alone holds the GitHub App, Linear app, Snowflake, RabbitMQ, MySQL MCP and login-API
+  credentials: it keeps gh's hosts file and the project tracker credentials fresh, and proxies the Linear,
+  Snowflake, MySQL, RabbitMQ and login APIs (`LOGIN_ROUTES`) on `127.0.0.1:8002`, so the Ratchet container never
+  sees those keys. The module docstring lists every variable.
+- `ratchet-builder` (`docker/builder`) holds the project toolchains: Temurin 25, Maven, Node 21/22/24 through fnm,
+  pnpm and yarn through corepack, uv with Python 3.12 and 3.13, gitleaks, kustomize, kubeconform, actionlint,
+  shellcheck and the Docker CLI with compose. The Ratchet container runs `builder CMD` in its current directory
+  through `builderd` on `127.0.0.1:8003`; only variables given with `-e NAME=VALUE` reach the command. A
+  deployment can extend the image with its own helpers, such as a script that starts its CI services.
+
+`.github/workflows/image.yml` builds both images. A deployment repository can pin them by tag and roll them out
+its own way.
+
 ## Lifecycle analysis datasets
 
 Install the collector timer under the same account and shared card home as the gateway. Adjust the supplied unit's account, environment and launcher path for a custom deployment.

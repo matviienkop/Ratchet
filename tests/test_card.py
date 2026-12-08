@@ -1175,6 +1175,32 @@ class Panel(CardCase):
         with self.assertRaisesRegex(CardError, "openrouter must be true or false"):
             policy.load()
 
+    def test_subscription_panel_falls_back_to_openrouter_then_opus(self):
+        """A production deployment's routes, kept here as a fixture."""
+        from ai_dev import review_routes
+        fixture = json.loads((Path(__file__).resolve().parent / "fixtures" / "two-provider-review.json").read_text())
+        self.policy.write_text(json.dumps(fixture["policy"]))
+        panel = policy.load()["review"]["panel"]
+        self.assertEqual([[(review_routes.identity(r["model"]), review_routes.provider(r)) for r in review_routes.routes(m)]
+                          for m in panel],
+                         [[("sol", "openai-codex"), ("sol", "openrouter"), ("opus", "anthropic"), ("opus", "openrouter")],
+                          [("fable", "anthropic"), ("fable", "openrouter"), ("opus", "anthropic"), ("opus", "openrouter")]])
+        coder = fixture["coder"]
+        chain = [coder["model"], *coder["fallback_providers"]]
+        self.assertEqual([(r["provider"], review_routes.identity(r.get("default") or r.get("model"))) for r in chain],
+                         [("openai-codex", "astra"), ("openrouter", "astra"), ("anthropic", "opus"), ("openrouter", "opus")])
+        # The Astra author shares no family with Sol or Fable; an Opus fallback author removes only the peer.
+        config = {**policy.DEFAULTS["review"], "panel": panel}
+        state = {"log": [{"event": "model.attempt", "lane": "coder", "model": "gpt-6.2-astra"}]}
+        self.assertFalse({review_routes.identity(m["model"]) for m in panel} & review_routes.authors(state, config))
+        rnd = {"panel": {panel[0]["name"]: {"error_class": "quota", "status": "unavailable", "provider": "openrouter",
+                                            "model": "openai/gpt-6.2-sol"}},
+               "panel_attempts": {panel[0]["name"]: [{"model": "gpt-6.2-sol", "provider": "openai-codex", "error_class": "quota"},
+                                                     {"model": "openai/gpt-6.2-sol", "provider": "openrouter", "error_class": "quota"}]}}
+        self.assertEqual(review_routes.reserve(state, config, rnd, panel[0], set())["model"], "claude-opus-5-5")
+        state["log"].append({"event": "model.attempt", "lane": "coder", "model": "anthropic/claude-opus-5.5"})
+        self.assertIsNone(review_routes.reserve(state, config, rnd, panel[0], set()))
+
     def test_provider_diversity_counts_model_vendors_not_gateways(self):
         from ai_dev import review_summary
         ok = lambda model, provider: {"status": "ok", "runtime": {"model": model, "provider": provider}}

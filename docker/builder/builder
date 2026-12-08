@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Run a command in the builder container, in the current directory, and exit with its code.
+
+    builder mvn -B verify
+    builder -e SPRING_PROFILES_ACTIVE=test --timeout 1800 -- ./mvnw verify
+    builder fnm exec --using=22 -- pnpm test
+
+Only variables given with -e reach the command; the builder has its own toolchain environment.
+"""
+import argparse
+import http.client
+import json
+import os
+import signal
+import sys
+
+PORT = int(os.environ.get("BUILDER_PORT", "8003"))
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="builder", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("-e", "--env", action="append", default=[], metavar="NAME=VALUE")
+    parser.add_argument("--timeout", type=int, default=0, help="seconds, default the builder maximum")
+    parser.add_argument("argv", nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    argv = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
+    if not argv:
+        parser.error("no command")
+    env = {}
+    for item in args.env:
+        name, sep, value = item.partition("=")
+        if not sep or not name:
+            parser.error(f"invalid -e {item!r}")
+        env[name] = value
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    body = json.dumps({"argv": argv, "cwd": os.getcwd(), "env": env, "timeout": args.timeout})
+    connection = http.client.HTTPConnection("127.0.0.1", PORT)
+    try:
+        connection.request("POST", "/run", body, {"Content-Type": "application/json"})
+        response = connection.getresponse()
+    except OSError as error:
+        print(f"builder: the builder container is unreachable on 127.0.0.1:{PORT}: {error}", file=sys.stderr)
+        return 125
+    if response.status != 200:
+        detail = response.read().decode(errors="replace")
+        try:
+            detail = json.loads(detail)["error"]
+        except (ValueError, KeyError):
+            pass
+        print(f"builder: {detail}", file=sys.stderr)
+        return 125
+    code = 125
+    for line in response:
+        frame = json.loads(line)
+        if "o" in frame:
+            sys.stdout.write(frame["o"])
+            sys.stdout.flush()
+        elif "e" in frame:
+            sys.stderr.write(frame["e"])
+            sys.stderr.flush()
+        elif "exit" in frame:
+            code = frame["exit"]
+    return code
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)
