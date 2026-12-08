@@ -28,6 +28,21 @@ fallback = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fallback)
 
 
+class PluginActivation(unittest.TestCase):
+    def test_retried_only_after_configuration_conflict(self):
+        for error, expected in [
+            ("plugin configuration changed while preparing publication; retry", "enabled"),
+            ("dependency conflict", "failed"),
+        ]:
+            with self.subTest(error=error), patch.object(install.shutil, "which", return_value="hermes"), patch.object(
+                install.subprocess, "run", side_effect=[
+                    subprocess.CompletedProcess([], 1, "", error), subprocess.CompletedProcess([], 0, "", "")
+                ]
+            ) as run:
+                self.assertIn(expected, install.enable_plugin("coder"))
+                self.assertEqual(run.call_count, 2 if expected == "enabled" else 1)
+
+
 class Context:
     def __init__(self):
         self.hooks = {}
@@ -140,6 +155,21 @@ class Install(unittest.TestCase):
         self.assertEqual(json.loads(done.stdout)["version"], "2.0.0")
         from ai_dev.analytics import workflow_fingerprint
         self.assertEqual((self.root / "prefix/ai_dev/workflow.sha256").read_text().strip(), workflow_fingerprint())
+
+    def test_skill_edits_are_kept_before_the_fresh_copy(self):
+        self.assertEqual(self.run_install(), 0)
+        skill = self.hermes / "skills/software-development/ai-dev-planner/SKILL.md"
+        skill.write_text(skill.read_text() + "\nA lesson the agent wrote.\n")
+        (skill.parent / "notes.md").write_text("new file\n")
+        edits = self.root / "edits"
+        self.assertEqual(self.run_install("--keep-edits", str(edits)), 0)
+        kept = edits / "default" / "ai-dev-planner"
+        self.assertIn("A lesson the agent wrote.", (kept / "SKILL.md").read_text())
+        self.assertEqual((kept / "notes.md").read_text(), "new file\n")
+        self.assertNotIn("A lesson the agent wrote.", skill.read_text())
+        self.assertFalse((edits / "coder").exists())
+        self.assertEqual(self.run_install("--keep-edits", str(self.root / "edits2")), 0)
+        self.assertFalse((self.root / "edits2").exists())
 
     def test_onboarding_tools_get_the_workspace_default(self):
         self.assertEqual(self.run_install("--workspace", str(self.root / "projects")), 0)
@@ -278,3 +308,57 @@ class Helpers(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SubscriptionFallbackScript(unittest.TestCase):
+    def run_script(self, *args, fail_lane=None):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        root = Path(scratch.name)
+        (root / "hermes").mkdir()
+        (root / "ai_dev").symlink_to(ROOT / "ai_dev")
+        (root / "hermes" / "enable-subscription-fallback.sh").write_bytes(
+            (ROOT / "hermes" / "enable-subscription-fallback.sh").read_bytes())
+        (root / "hermes" / "availability-fallback.py").write_text("")
+        (root / "bin").mkdir()
+        log = root / "calls.jsonl"
+        hermes = root / "bin" / "hermes"
+        hermes.write_text(f"""#!{sys.executable}
+import json, sys
+args = sys.argv[1:]
+with open({str(log)!r}, "a") as out:
+    out.write(json.dumps(args) + "\\n")
+if "get" in args:
+    if {fail_lane!r} and args[:2] == ["-p", {fail_lane!r}]:
+        sys.exit(1)
+    print("warning line on stdout")
+    print({{"coder": "gpt-6.2-astra", "reviewer": "gpt-6-astra"}}.get(args[1] if args[0] == "-p" else "", "gpt-6.2-sol"))
+""")
+        hermes.chmod(0o755)
+        env = {**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}"}
+        done = subprocess.run(["sh", str(root / "hermes" / "enable-subscription-fallback.sh"), "/hermes-src", *args],
+                              env=env, capture_output=True, text=True)
+        calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+        return done, {tuple(c[:2]) if c[0] == "-p" else ("default",): json.loads(c[-1]) for c in calls if "set" in c}
+
+    def test_subscriptions_only_by_default(self):
+        done, chains = self.run_script()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(set(map(len, chains.values())), {1})
+
+    def test_openrouter_follows_each_lane_model_and_the_peer(self):
+        done, chains = self.run_script("--openrouter")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([f["model"] for f in chains[("-p", "coder")]],
+                         ["claude-opus-5-5", "openai/gpt-6.2-astra", "anthropic/claude-opus-5.5"])
+        self.assertEqual([f["provider"] for f in chains[("default",)]],
+                         ["claude-subscription-directsdk-experimental", "openrouter", "openrouter"])
+        self.assertEqual(chains[("default",)][1]["model"], "openai/gpt-6.2-sol")
+
+    def test_an_unreadable_lane_changes_no_profile(self):
+        done, chains = self.run_script("--openrouter", fail_lane="coder")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(chains, {})
+
+    def test_unknown_flag_is_refused(self):
+        self.assertEqual(self.run_script("--other")[0].returncode, 2)

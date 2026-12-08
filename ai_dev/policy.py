@@ -27,6 +27,39 @@ def peer(primary, model):
 
 OPENAI_PANEL["fallbacks"] = [peer(CLAUDE_PANEL, "claude-fable-5-2"), peer(OPENAI_PANEL, "gpt-6.2-sol")]
 CLAUDE_PANEL["fallbacks"] = [peer(OPENAI_PANEL, "gpt-6.2-astra"), peer(OPENAI_PANEL, "gpt-6.2-sol")]
+
+
+def openrouter_model(model):
+    """The OpenRouter ID of a subscription model, or None when OpenRouter has no fixed name for it."""
+    claude = re.fullmatch(r"claude-([a-z]+)-(\d+)-(\d+)", model or "")
+    if claude:
+        return f"anthropic/claude-{claude.group(1)}-{claude.group(2)}.{claude.group(3)}"
+    return f"openai/{model}" if re.fullmatch(r"gpt-[0-9][0-9.]*-[a-z]+", model or "") else None
+
+
+def through_openrouter(route):
+    model = openrouter_model(route.get("model"))
+    if not model:
+        return None
+    argv = ["hermes", "--safe-mode", "--provider", "openrouter", "-m", model, "--reasoning", "medium", "-t", "file"]
+    return {"model": model, "output": "hermes-usage", "provider": "openrouter",
+            "tier": route.get("tier", "frontier"), "argv": argv}
+
+
+def with_openrouter(member):
+    """Follow every route of a slot with the same model through OpenRouter."""
+    if (not isinstance(member, dict) or member.get("provider") == "openrouter"
+            or not isinstance(member.get("fallbacks", []), list)
+            or not all(isinstance(f, dict) for f in member.get("fallbacks", []))):
+        return member
+    chain = []
+    for route in (member, *member.get("fallbacks", [])):
+        if route is not member:
+            chain.append(route)
+        alternate = None if route.get("provider") == "openrouter" else through_openrouter(route)
+        if alternate and alternate["model"] not in {r["model"] for r in member.get("fallbacks", [])}:
+            chain.append(alternate)
+    return {**member, "fallbacks": chain}
 DEFAULTS = {
     "project": None,
     "target_branch": None,
@@ -42,7 +75,7 @@ DEFAULTS = {
     "pr_ci": None,
     "require_scenario_evidence": True,
     "review": {"max_rounds": 5, "author_model": None, "primary_model": None, "reviewer": "reviewer", "panel": [OPENAI_PANEL, CLAUDE_PANEL], "panel_required": True,
-               "panel_timeout": 1200, "max_prompt_bytes": 400_000, "confirm_timeout": 600, "reproduction_adapter": []},
+               "openrouter": False, "panel_timeout": 1200, "max_prompt_bytes": 400_000, "confirm_timeout": 600, "reproduction_adapter": []},
 }
 
 
@@ -115,7 +148,7 @@ def load(repo=None, origin=None):
     from .preflight import validate as validate_preflight
     validate_preflight(result["preflight"])
     validate_checks(result["checks"], f"Policy file {path}")
-    review = result["review"]
+    review = result["review"] = dict(result["review"])
     if set(review) - set(DEFAULTS["review"]):
         raise CardError(f"Policy file {path} has unknown review settings.")
     adapter = review["reproduction_adapter"]
@@ -135,11 +168,15 @@ def load(repo=None, origin=None):
         raise CardError(f"Policy file {path}: review.reviewer must name a profile.")
     if not isinstance(review["panel"], list) or type(review["panel_required"]) is not bool:
         raise CardError(f"Policy file {path}: review.panel needs a list and panel_required a boolean.")
+    if type(review["openrouter"]) is not bool:
+        raise CardError(f"Policy file {path}: review.openrouter must be true or false.")
+    if review["openrouter"]:
+        review["panel"] = [with_openrouter(m) for m in review["panel"]]
     if review["panel_required"] and len(review["panel"]) != 2:
         raise CardError(f"Policy file {path}: strict review requires two independent panel commands; remove the old single-reviewer panel override.")
     seen = {review["reviewer"]}
     for member in review["panel"]:
-        if (not isinstance(member, dict) or set(member) - {"name", "argv", "output", "model", "focus", "tier", "fallbacks"}
+        if (not isinstance(member, dict) or set(member) - {"name", "argv", "output", "model", "provider", "focus", "tier", "fallbacks"}
                 or not isinstance(member.get("name"), str) or not NAME.fullmatch(member["name"])
                 or ("focus" in member and not isinstance(member["focus"], str))
                 or ("model" in member and (not isinstance(member["model"], str) or not member["model"].strip()))
