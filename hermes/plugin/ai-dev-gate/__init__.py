@@ -11,6 +11,7 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 BOARD_TOOLS = ("kanban_request_review", "kanban_complete", "kanban_request_changes")
+SKILL_TOOLS = ("skill_manage", "write_file", "patch")
 
 
 def _gate():
@@ -24,6 +25,16 @@ def _gate():
 
 
 def check(tool_name=None, args=None, **_):
+    if tool_name in SKILL_TOOLS:
+        try:
+            message = _gate().skill_edit(tool_name, args or {}, HERE)
+        except Exception as error:
+            # These tools write every file an agent touches. A broken install must not stop that work; the
+            # next install copies a stray skill edit aside and replaces it.
+            import logging
+            logging.getLogger(__name__).warning("Skill edit check failed: %s", type(error).__name__)
+            return None
+        return {"action": "block", "message": message} if message else None
     if not os.environ.get("HERMES_KANBAN_TASK"):
         return None
     if tool_name == "terminal":

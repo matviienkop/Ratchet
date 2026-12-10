@@ -39,8 +39,8 @@ done
 as_hermes /opt/hermes/.venv/bin/python /opt/ratchet/docker/configure.py
 as_hermes mkdir -p "$WORKSPACE"
 # shellcheck disable=SC2086
-# Skills edited by the agent since the last start (its self-improvement step) are copied aside first, so
-# the lessons are not lost when the image's copy replaces them; an operator folds the useful ones back.
+# Lessons recorded with `ai-dev-card lesson` are written back into the fresh copy of each skill. A skill file
+# changed in any other way since the last start is copied aside before the image's copy replaces it.
 EDITS="$HERMES_HOME/skill-edits/$(date -u +%Y%m%dT%H%M%SZ)"
 report=$(as_hermes python3 /opt/ratchet/hermes/install.py \
     --hermes-root "$HERMES_HOME" --workspace "$WORKSPACE" --enable --keep-edits "$EDITS" $args)

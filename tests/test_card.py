@@ -1034,6 +1034,51 @@ class Panel(CardCase):
         self.assertIsNone(gate.decide("terminal", {"command": "hermes kanban complete t_1"}, env=env, lane="planner"))
         self.assertIsNone(gate.decide("terminal", {"command": "hermes kanban complete t_1"}, env={}, lane="coder"))
 
+    def test_an_edit_of_an_installed_skill_is_refused_with_the_lesson_command(self):
+        from ai_dev import lessons
+        hermes = self.root / "hermes"
+        plugin = hermes / "profiles" / "coder" / "plugins" / "ai-dev-gate"
+        plugin.mkdir(parents=True)
+
+        def skill(home, name, managed=True):
+            directory = home / "skills" / "software-development" / name
+            directory.mkdir(parents=True)
+            (directory / "SKILL.md").write_text("installed\n")
+            if managed:
+                (directory / lessons.MARKER).write_text(lessons.OWNER)
+            return directory / "SKILL.md"
+
+        planner, card = skill(hermes, "ai-dev-planner"), skill(hermes / "profiles" / "coder", "ai-dev-card")
+        own = skill(hermes, "field-notes", managed=False)
+        change = {"action": "patch", "old_string": "a", "new_string": "b"}
+        refused = [
+            ("skill_manage", {"operations": [{"name": "field-notes", **change}, {"name": "ai-dev-card", **change}]}),
+            ("skill_manage", {"name": "software-development/ai-dev-planner", **change}),
+            ("skill_manage", {"operations": [{"name": "ai-dev-planner", "action": "write_file",
+                                              "file_path": "references/notes.md", "file_content": "x"}]}),
+            ("write_file", {"path": str(card), "content": "x"}),
+            ("patch", {"path": str(planner.parent / "references" / "new.md"), "old_string": "a", "new_string": "b"}),
+            ("patch", {"patch": f"*** Begin Patch\n*** Update File: {planner}\n@@\n-a\n+b\n*** End Patch"}),
+        ]
+        for tool, args in refused:
+            with self.subTest(tool=tool, args=args):
+                message = gate.skill_edit(tool, args, plugin)
+                self.assertIn("ratchet_lesson(skill=", message)
+                self.assertIn("ai-dev-card lesson add", message)
+        allowed = [
+            ("skill_manage", {"operations": [{"name": "field-notes", **change}]}),
+            ("skill_manage", {"operations": [{"name": "brand-new", "action": "create", "content": "x"}]}),
+            ("skill_manage", {"operations": "not a list"}),
+            ("write_file", {"path": str(own), "content": "x"}),
+            ("write_file", {"path": "skills/software-development/ai-dev-planner/SKILL.md", "content": "x"}),
+            ("write_file", {"path": str(plugin / "role"), "content": "x"}),
+            ("terminal", {"command": "ls"}),
+        ]
+        for tool, args in allowed:
+            with self.subTest(tool=tool, args=args):
+                self.assertIsNone(gate.skill_edit(tool, args, plugin))
+        self.assertIsNone(gate.skill_edit("skill_manage", refused[0][1], None))
+
     def test_safety_filter_refusal_moves_the_review_to_another_provider(self):
         from ai_dev import policy, review_routes
         member = {"output": "hermes-usage", "model": "gpt-6-astra"}

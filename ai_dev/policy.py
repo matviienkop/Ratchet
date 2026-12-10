@@ -74,6 +74,7 @@ DEFAULTS = {
     "release": None,
     "pr_ci": None,
     "require_scenario_evidence": True,
+    "improvement": {"repo": None, "reviewers": [], "open_limit": 1},
     "review": {"max_rounds": 5, "author_model": None, "primary_model": None, "reviewer": "reviewer", "panel": [OPENAI_PANEL, CLAUDE_PANEL], "panel_required": True,
                "openrouter": False, "panel_timeout": 1200, "max_prompt_bytes": 400_000, "confirm_timeout": 600, "reproduction_adapter": []},
 }
@@ -145,6 +146,14 @@ def load(repo=None, origin=None):
         raise CardError("Set require_task_analysis to true or false in project policy; run ai-dev-card doctor.")
     if type(result["require_scenario_evidence"]) is not bool:
         raise CardError("Set require_scenario_evidence to true or false in the policy, then run ai-dev-card doctor.")
+    improvement = result["improvement"]
+    if (not isinstance(improvement, dict) or set(improvement) != set(DEFAULTS["improvement"])
+            or not (improvement["repo"] is None or (isinstance(improvement["repo"], str) and improvement["repo"].strip()))
+            or not isinstance(improvement["reviewers"], list)
+            or not all(isinstance(r, str) and r.strip() for r in improvement["reviewers"])
+            or type(improvement["open_limit"]) is not int or improvement["open_limit"] < 1):
+        raise CardError(f"Policy file {path}: improvement accepts repo (a repository URL), reviewers (a list of "
+                        "names) and open_limit (a positive integer); run ai-dev-card doctor.")
     from .preflight import validate as validate_preflight
     validate_preflight(result["preflight"])
     validate_checks(result["checks"], f"Policy file {path}")

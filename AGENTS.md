@@ -9,6 +9,7 @@ ai-dev is a thin layer on Hermes Kanban: a verification runner, a review protoco
 | What Hermes does and what ai-dev does, card state, limits | `docs/architecture.md` |
 | Card history and owner conversation | `docs/card-history.md` |
 | Review rules and outcomes | `docs/review-protocol.md` |
+| Lessons, provisional rules and the improvement pass | `docs/self-improvement.md` |
 | Policy file, running a card, first live run | `docs/operations.md` |
 | Installing into Hermes profiles | `INSTALL.md` |
 
