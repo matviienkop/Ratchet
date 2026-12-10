@@ -5,6 +5,8 @@ description: Work a coding card on the Kanban board as its implementer or its re
 
 Use the native `ratchet_inspect` tool for card status, history and installation diagnostics when available. Pass `operation` as `status`, `history` or `doctor`; `card` and `board` default to the worker context. Use `ai-dev-card` for mutations and when the native tool is unavailable.
 
+When an instruction in this skill proves wrong, missing or outdated, record it once with the native `ratchet_lesson` tool or `ai-dev-card lesson add --skill ai-dev-card --kind defect --rule TEXT --evidence TEXT`, then continue the card. Do not edit the installed skill.
+
 
 # Work a coding card
 

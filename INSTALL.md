@@ -160,7 +160,7 @@ systemctl start ai-dev-analytics.service
 journalctl -u ai-dev-analytics.service -n 20
 ```
 
-For containers, schedule `ai-dev-card analytics collect` every fifteen minutes and once after startup. The [dataset reference](docs/analytics.md) describes the ten-day window, fields, coverage limits and the boundary with retained operational evidence. No analysis agent is enabled by this installation.
+For containers, schedule `ai-dev-card analytics collect` every fifteen minutes and once after startup. The [dataset reference](docs/analytics.md) describes the ten-day window, fields, coverage limits and the boundary with retained operational evidence. The improvement pass that reads it runs only once it is scheduled, see below.
 
 ### Native inspection tool
 
@@ -169,3 +169,7 @@ The enabled gate plugin registers `ratchet_inspect` in the `ratchet` toolset. En
 The tool uses the Hermes process's Python interpreter and the installed Ratchet prefix, so it does not depend on the shell PATH. It preserves the worker environment and returns the CLI exit code with redacted output. This stage exposes status, history and doctor only. It does not replace mutation commands, skill installation, redaction or provider routing.
 
 Native handlers bind the role and plugin path at registration, because loading another profile can change process environment variables. From planner chat, pass `workspace` when inspecting a card outside the current working tree.
+
+### Lessons and the improvement pass
+
+The plugin also registers `ratchet_lesson` and refuses edits of the installed ai-dev skills; a lesson recorded through it applies as a provisional rule until a reviewed pull request carries it. To let the review Hermes runs after a turn record lessons, add `ratchet_lesson` to `auxiliary.background_review.extra_tools` in each profile's `config.yaml` (the container image does this on every start). Set `improvement.repo` and `improvement.reviewers` in the policy file, register that repository like any project repository, and schedule the pass with `hermes cron create`. [Lessons and self-improvement](docs/self-improvement.md) has the commands, the limits and what is not enforced.

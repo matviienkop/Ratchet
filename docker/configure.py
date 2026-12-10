@@ -32,6 +32,15 @@ def merge(base, overlay):
     return result
 
 
+def review_tools(config):
+    """Tools the review Hermes runs after a turn may call besides its own. That review cannot edit an
+    installed ai-dev skill, so it records the lesson instead."""
+    section = config.get("auxiliary")
+    section = section.get("background_review") if isinstance(section, dict) else None
+    tools = section.get("extra_tools") if isinstance(section, dict) else None
+    return list(dict.fromkeys([*(tools if isinstance(tools, list) else []), "ratchet_lesson"]))
+
+
 def write(path, content):
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(dir=path.parent)
@@ -91,7 +100,8 @@ def configure():
             if key in common or key in override:
                 config[key] = merge(common.get(key, {}), override.get(key, {}))
         config = merge(config, {"kanban": {"auto_decompose": False},
-                                "terminal": {"cwd": str(paths[-1])}})
+                                "terminal": {"cwd": str(paths[-1])},
+                                "auxiliary": {"background_review": {"extra_tools": review_tools(config)}}})
         pending.append((path, yaml.safe_dump(config, sort_keys=False)))
     if "--validate-only" in sys.argv:
         return

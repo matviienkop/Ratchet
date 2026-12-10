@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT))
 
 from ai_dev import stands
 from ai_dev.redact import sanitize
-from ai_dev.store import CardError
+from ai_dev.store import Card, CardError
 
 spec = importlib.util.spec_from_file_location("ai_dev_install", ROOT / "hermes" / "install.py")
 install = importlib.util.module_from_spec(spec)
@@ -105,8 +105,9 @@ class Install(unittest.TestCase):
         env = patch.dict(os.environ)
         env.start()
         self.addCleanup(env.stop)
-        for name in ("AI_DEV_ROLE", "AI_DEV_PLUGIN_DIR", "HERMES_KANBAN_TASK"):
+        for name in ("AI_DEV_ROLE", "AI_DEV_PLUGIN_DIR", "HERMES_KANBAN_TASK", "HERMES_SESSION_ID"):
             os.environ.pop(name, None)
+        os.environ["AI_DEV_HOME"] = str(self.root / "home")
 
     def run_install(self, *extra):
         argv = ["--prefix", str(self.root / "prefix"), "--bin", str(self.root / "bin"),
@@ -116,7 +117,8 @@ class Install(unittest.TestCase):
             return install.main(argv)
 
     def plugin(self, profile):
-        path = self.hermes / "profiles" / profile / "plugins" / "ai-dev-gate" / "__init__.py"
+        home = self.hermes if profile == "default" else self.hermes / "profiles" / profile
+        path = home / "plugins" / "ai-dev-gate" / "__init__.py"
         spec = importlib.util.spec_from_file_location("installed_gate_" + profile, path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -170,6 +172,82 @@ class Install(unittest.TestCase):
         self.assertFalse((edits / "coder").exists())
         self.assertEqual(self.run_install("--keep-edits", str(self.root / "edits2")), 0)
         self.assertFalse((self.root / "edits2").exists())
+
+    def test_a_lesson_applies_in_every_copy_and_survives_the_next_install(self):
+        self.run_install()
+        module, context = self.plugin("default"), Context()
+        module.register(context)
+        record = context.tools["ratchet_lesson"]["handler"]
+        copies = [self.hermes / "profiles" / name / "skills/software-development/ai-dev-card/SKILL.md"
+                  for name in ("coder", "reviewer")]
+        installed = copies[0].read_text()
+        rule = "Keep the pull request a draft until the newest head has green CI."
+        lesson = {"skill": "ai-dev-card", "kind": "correction", "rule": rule,
+                  "evidence": "Owner on t_1: the pull request was marked ready before CI finished."}
+        done = json.loads(record(lesson, session_id="s_1"))
+        self.assertEqual(done["exit_code"], 0, done)
+        self.assertEqual(done["result"]["lesson"], "L1")
+        for copy in copies:
+            self.assertIn("- L1: " + rule, copy.read_text())
+        self.assertNotIn("ratchet-lessons", (self.hermes / "skills/software-development/ai-dev-planner/SKILL.md").read_text())
+        again = json.loads(record({**lesson, "rule": rule.lower().rstrip(".")}))
+        self.assertIn("already recorded as L1", again["error"])
+        self.assertIn("error", json.loads(record({**lesson, "skill": "systematic-debugging"})))
+        self.assertIn("error", json.loads(record({**lesson, "evidence": " "})))
+
+        from ai_dev import lessons
+        self.assertEqual(lessons.load()["lessons"]["L1"]["source"], {"role": "planner", "session": "s_1"})
+        module, context = self.plugin("coder"), Context()
+        module.register(context)
+        own = json.loads(context.tools["ratchet_lesson"]["handler"]({**lesson, "rule": "Run the linter before verify."}))
+        self.assertEqual(own["result"]["applied_to"], [str(copies[0])])
+        self.assertNotIn("L2", copies[1].read_text())
+        edits = self.root / "edits"
+        self.assertEqual(self.run_install("--keep-edits", str(edits)), 0)
+        self.assertFalse(edits.exists())
+        self.assertIn("- L1: " + rule, copies[1].read_text())
+        self.assertIn("- L2: Run the linter before verify.", copies[0].read_text())
+        self.assertNotIn("L2", copies[1].read_text())
+        (self.root / "home" / "lessons" / "lessons.json").write_text("{")
+        self.assertEqual(self.run_install("--keep-edits", str(edits)), 0)
+        self.assertEqual([copy.read_text() for copy in copies], [installed, installed])
+        (self.root / "home" / "lessons" / "lessons.json").unlink()
+        json.loads(record(lesson))
+        with Card("default", "t_9").locked():
+            pass
+
+        card = str(self.root / "bin/ai-dev-card")
+        (self.root / "home" / "policy.json").write_text(json.dumps(
+            {"defaults": {"improvement": {"repo": "https://example.invalid/team/ai-dev.git"}}}))
+        proposed = subprocess.run([card, "--card", "t_9", "lesson", "propose", "L1", "--pr",
+                                   "https://example.invalid/team/ai-dev/pull/3"],
+                                  capture_output=True, text=True)
+        self.assertEqual(json.loads(proposed.stdout)["status"], "proposed", proposed.stderr)
+        self.assertIn("- L1: " + rule, copies[0].read_text())
+        refused = subprocess.run([card, "lesson", "resolve", "L1", "--accepted"], capture_output=True, text=True)
+        self.assertIn("--ref", refused.stderr)
+        subprocess.run([card, "lesson", "resolve", "L1", "--accepted", "--ref", "abc123"], check=True, capture_output=True)
+        self.assertEqual([copy.read_text() for copy in copies], [installed, installed])
+        listed = json.loads(subprocess.run([card, "lesson", "list"], capture_output=True, text=True).stdout)
+        self.assertEqual((listed["lessons"][0]["status"], listed["lessons"][0]["proposal"]["card"]), ("accepted", "t_9"))
+        self.assertEqual(listed["lessons"][0]["proposal"]["board"], "default")
+        self.assertIn("ai-dev-card", listed["skills"])
+
+    def test_installed_plugin_turns_a_skill_edit_into_a_lesson(self):
+        self.run_install()
+        module, context = self.plugin("default"), Context()
+        module.register(context)
+        check = context.hooks["pre_tool_call"]
+        planner = self.hermes / "skills/software-development/ai-dev-planner"
+        refused = check(tool_name="skill_manage", args={"operations": [
+            {"name": "ai-dev-planner", "action": "patch", "old_string": "a", "new_string": "b"}]})
+        self.assertEqual(refused["action"], "block")
+        self.assertIn('ratchet_lesson(skill="ai-dev-planner"', refused["message"])
+        self.assertEqual(check(tool_name="write_file", args={"path": str(planner / "SKILL.md"), "content": "x"})["action"], "block")
+        own = self.hermes / "skills/software-development/field-notes"
+        own.mkdir()
+        self.assertIsNone(check(tool_name="skill_manage", args={"operations": [{"name": "field-notes", "action": "patch"}]}))
+        self.assertIsNone(check(tool_name="write_file", args={"path": str(own / "SKILL.md"), "content": "x"}))
 
     def test_onboarding_tools_get_the_workspace_default(self):
         self.assertEqual(self.run_install("--workspace", str(self.root / "projects")), 0)

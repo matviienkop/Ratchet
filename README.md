@@ -28,9 +28,9 @@ flowchart LR
 | Path | What it is |
 | --- | --- |
 | `ai_dev/` | The package: card store, policy, verification runner, review protocol, gate. Python standard library only. |
-| `bin/ai-dev-card` | What workers run: `status`, `contract`, `verify`, `review`, `confirm`, `finding`, `doctor`. |
+| `bin/ai-dev-card` | What workers run: `status`, `contract`, `verify`, `review`, `confirm`, `finding`, `lesson`, `doctor`. |
 | `hermes/plugin/ai-dev-gate/` | The Hermes plugin. One `pre_tool_call` hook. |
-| `hermes/skills/` | `ai-dev-planner`, `ai-dev-card`, `project-onboarding`. |
+| `hermes/skills/` | `ai-dev-planner`, `ai-dev-card`, `project-onboarding`, `ai-dev-improve`. |
 | `hermes/install.py` | Installs programs, plugin and skills into Hermes profiles. |
 | `stands/` | Drivers for project verification stands (SSH guest, Proxmox power). |
 | `bin/ai-dev`, `ai-dev-discover`, `ai-dev-analyze`, `ai-dev-style-default` | Project onboarding: register repositories, analyze them, generate working docs. |
@@ -41,6 +41,7 @@ flowchart LR
 - [Install](INSTALL.md)
 - [Architecture](docs/architecture.md): what Hermes does, what ai-dev does, where state lives, what is not enforced
 - [Review protocol](docs/review-protocol.md)
+- [Lessons and self-improvement](docs/self-improvement.md): how a lesson becomes a provisional rule and then a reviewed pull request
 - [Project workflow requirements](docs/project-workflow.md)
 - [Operations](docs/operations.md): board and profile setup, the policy file, running a card, owner decisions
 - [Research](docs/research/): the 2026-11-20 comparison of autonomous coding systems

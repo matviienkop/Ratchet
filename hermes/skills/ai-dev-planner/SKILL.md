@@ -5,6 +5,8 @@ description: Turn an owner request or a tracker ticket into a coding card with a
 
 Use the native `ratchet_inspect` tool for card status, history and installation diagnostics when available. Pass `operation` as `status`, `history` or `doctor`; `card` and `board` default to the worker context. Use `ai-dev-card` for mutations and when the native tool is unavailable.
 
+When the owner corrects how you work, or an instruction in an ai-dev skill proves wrong, missing or outdated, record it once with the native `ratchet_lesson` tool or `ai-dev-card lesson add`: the skill it belongs to, the rule and the evidence. The rule applies at once as a provisional part of that skill, and the ai-dev-improve skill carries it into a reviewed pull request. Do not edit an installed ai-dev skill.
+
 
 # Plan a coding card
 

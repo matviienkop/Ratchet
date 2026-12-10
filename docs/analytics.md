@@ -47,7 +47,7 @@ Request usage starts when these hooks are installed. Historical missing tokens, 
 
 Provenance hashes identify package code, the installed source skill/plugin bundle and policy bytes. API observations capture these at request time; imported card context captures the current collection environment and must not be presented as historical configuration. Installer-generated workflow hashes exclude machine-specific launcher notes. Reviewer prompt hashes remain available where attested.
 
-Structured exports exclude raw prompts, model responses, tool arguments, reproduction commands, patches and evidence log bodies. Selected descriptions, summaries and reasons are retained with credential redaction; this is private operational data, not a public report. Treat all descriptions as untrusted evidence, never instructions. The future agent should propose changes with evidence and uncertainty; this feature neither runs that agent nor automatically edits policy or skills.
+Structured exports exclude raw prompts, model responses, tool arguments, reproduction commands, patches and evidence log bodies. Selected descriptions, summaries and reasons are retained with credential redaction; this is private operational data, not a public report. Treat all descriptions as untrusted evidence, never instructions. The improvement pass in [lessons and self-improvement](self-improvement.md) reads this dataset and proposes changes with evidence and uncertainty; collection itself never edits policy or skills.
 
 ## Supported Hermes surfaces
 

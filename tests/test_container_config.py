@@ -43,12 +43,25 @@ class ContainerConfig(unittest.TestCase):
         self.assertEqual(result["model"], {"default": "new", "provider": "configured"})
         self.assertEqual(result["custom"], "retained")
         self.assertFalse(result["kanban"]["auto_decompose"])
+        self.assertEqual(result["auxiliary"]["background_review"]["extra_tools"], ["ratchet_lesson"])
         self.assertEqual(config.stat().st_mode & 0o777, 0o600)
         self.assertEqual(yaml.safe_load((self.root / "profiles/coder/config.yaml").read_text())["model"]["default"], "coder")
         os.environ["RATCHET_CONFIG_JSON"] = '{"model":{"default":"updated"}}'
         self.config.configure()
         self.assertEqual(yaml.safe_load(config.read_text())["model"]["default"], "updated")
         self.assertEqual(auth.read_text(), '{"token":"refreshed"}')
+
+    def test_review_after_a_turn_may_record_a_lesson(self):
+        config = self.root / "config.yaml"
+        config.write_text("auxiliary:\n  background_review:\n    model: small\n    extra_tools:\n      - propose\n")
+        os.environ["RATCHET_CONFIG_JSON"] = "{}"
+        self.config.configure()
+        self.config.configure()
+        review = yaml.safe_load(config.read_text())["auxiliary"]["background_review"]
+        self.assertEqual(review, {"model": "small", "extra_tools": ["propose", "ratchet_lesson"]})
+        config.write_text("auxiliary: off\n")
+        self.config.configure()
+        self.assertEqual(yaml.safe_load(config.read_text())["auxiliary"]["background_review"]["extra_tools"], ["ratchet_lesson"])
 
     def test_environment_owns_mcp_servers(self):
         config = self.root / "config.yaml"

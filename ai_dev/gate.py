@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 from . import gitio, policy as policies, release, review, verify, findings, recovery
-from .store import Card, CardError, identity
+from .store import ID, Card, CardError, identity
 
 ROLES = ("planner", "coder", "reviewer")
 BOARD_TOOLS = ("kanban_request_review", "kanban_complete", "kanban_request_changes")
@@ -25,6 +25,35 @@ def role(env=None, plugin_dir=None):
             value = None
     value = value or env.get("AI_DEV_ROLE")
     return value if value in ROLES else None
+
+
+SKILL_TOOLS = ("skill_manage", "write_file", "patch")
+_PATCHED_FILE = re.compile(r"^\*\*\* (?:(?:Update|Add|Delete) File|Move to): (.+)$", re.M)
+
+
+def skill_edit(tool_name, args, plugin_dir):
+    """Refuse an edit of an installed ai-dev skill: the next install replaces it. The lesson is recorded instead.
+    Applies in every lane and outside cards, because the review Hermes runs after a turn edits skills too."""
+    if tool_name not in SKILL_TOOLS or not plugin_dir:
+        return None
+    from . import lessons
+    args = args or {}
+    if tool_name == "skill_manage":
+        operations = args.get("operations") if isinstance(args.get("operations"), list) else [args]
+        names = {str(op.get("name") or "").rsplit("/", 1)[-1] for op in operations if isinstance(op, dict)}
+        root = lessons.hermes_root({"AI_DEV_PLUGIN_DIR": str(plugin_dir)})
+        skills = sorted(name for name in names if ID.fullmatch(name) and lessons.copies(name, root))
+    else:
+        paths = [args.get("path"), *_PATCHED_FILE.findall(str(args.get("patch") or ""))]
+        found = {lessons.managed_skill(Path(path.strip()).expanduser()) for path in paths
+                 if isinstance(path, str) and Path(path.strip()).expanduser().is_absolute()}
+        skills = sorted(directory.name for directory in found if directory)
+    if not skills:
+        return None
+    return (f"ai-dev gate: `{skills[0]}` is installed from the ai-dev repository, so an edit here is replaced at the "
+            f"next start. Record the lesson with ratchet_lesson(skill=\"{skills[0]}\", kind=..., rule=..., "
+            "evidence=...) or `ai-dev-card lesson add`: it applies at once as a provisional rule and reaches the "
+            "repository through a reviewed pull request. Do not recreate the skill under another name.")
 
 
 def decide(tool_name, args, env=None, lane=None):

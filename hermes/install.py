@@ -19,12 +19,14 @@ import sys
 import tempfile
 
 SOURCE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(SOURCE))
+from ai_dev import lessons  # noqa: E402
 MARKER, OWNER = ".ai-dev-managed", "ai-dev\n"
 # Skill files an agent edited, copied aside by this run before the fresh copy replaced them.
 kept = []
 ROLES = ("planner", "coder", "reviewer")
 TOOLS = ("ai-dev-card", "ai-dev", "ai-dev-discover", "ai-dev-analyze", "ai-dev-style-default", "ai-dev-incident", "ai-dev-tracker")
-SKILLS = {"planner": ("ai-dev-planner", "project-onboarding", "ai-dev-repair", "ai-dev-research", "unslop"),
+SKILLS = {"planner": ("ai-dev-planner", "project-onboarding", "ai-dev-repair", "ai-dev-research", "ai-dev-improve", "unslop"),
           "coder": ("ai-dev-card", "unslop"), "reviewer": ("ai-dev-card", "unslop")}
 # Skills that run no ai-dev command get no launcher note.
 PLAIN = {"unslop"}
@@ -132,6 +134,16 @@ def profile_home(root, name):
     return home
 
 
+def lesson_section(skill, role):
+    """An unreadable lessons file must not stop the start of the bot: the skills install without the section."""
+    try:
+        return lessons.block(skill, role)
+    except Exception as error:
+        print(f"ai-dev install: lessons are not readable ({type(error).__name__}: {error}); installing {skill} "
+              "without its provisional lessons. Check `ai-dev-card lesson list`.", file=sys.stderr)
+        return ""
+
+
 def install_profile(home, role, prefix, bin_dir, keep_edits=None):
     replace_tree(SOURCE / "hermes" / "plugin" / "ai-dev-gate", home / "plugins" / "ai-dev-gate",
                  extra={"prefix": str(prefix) + "\n", "role": role + "\n"})
@@ -139,8 +151,10 @@ def install_profile(home, role, prefix, bin_dir, keep_edits=None):
             f"the terminal call with `export PATH={shlex.quote(str(bin_dir))}:\"$PATH\"`.\n")
     for skill in SKILLS[role]:
         source = SOURCE / "hermes" / "skills" / skill
-        replace_tree(source, home / "skills" / "software-development" / skill,
-                     extra=None if skill in PLAIN else {"SKILL.md": (source / "SKILL.md").read_text() + note},
+        # Lessons recorded since the last install are part of the fresh copy, so a new revision keeps them
+        # until each one is resolved, and they do not count as an agent's edit of the file.
+        text = (source / "SKILL.md").read_text() + ("" if skill in PLAIN else note) + lesson_section(skill, role)
+        replace_tree(source, home / "skills" / "software-development" / skill, extra={"SKILL.md": text},
                      keep_edits=None if keep_edits is None else keep_edits / skill)
     return [skill for skill in SKILLS[role]]
 
