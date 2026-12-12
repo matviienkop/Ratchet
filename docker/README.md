@@ -85,7 +85,7 @@ Configuration comes from outside the image:
 
 - **Policy.** Mount it read-only at `/etc/ai-dev/policy.json`. A root-owned file there wins over the one in the volume, so a worker cannot relax it.
 - **Secrets.** Provide tokens for the code host and the chat gateway as files or environment variables. Subscription logins for model providers refresh their tokens and need a writable place, so they stay in the volume.
-- **Git identity.** Put one `user.name` and `user.email` into `/opt/data/.gitconfig` before the first card: the owner's, or the bot's own name. See `INSTALL.md` for the difference.
+- **Git identity.** Set `RATCHET_GIT_NAME` and `RATCHET_GIT_EMAIL`: the owner's, or the bot's own name. See `INSTALL.md` for the difference. Every start writes them into `/opt/data/.gitconfig` and into the `home/.gitconfig` of each profile that has a `home` directory, because Hermes runs such a profile's git with that directory as HOME. An identity only in `/opt/data/.gitconfig` is invisible to the workers and to the review gate.
 - **Models.** Each profile's `config.yaml` is in the volume. Set the models once with `hermes -p NAME setup` or write the files before the first start.
 
 ## Kubernetes
@@ -133,6 +133,7 @@ start:
 | `RATCHET_CONFIG_JSON` | JSON object merged into every profile's `config.yaml`. |
 | `RATCHET_PROFILE_CONFIG_JSON` | JSON object mapping profile names to configuration overrides. |
 | `RATCHET_PROFILES` | Profiles and roles to install. Defaults to `default:planner coder:coder reviewer:reviewer`. |
+| `RATCHET_GIT_NAME`, `RATCHET_GIT_EMAIL` | The git identity of the account, written for every profile at each start. Set both or neither. |
 | `AI_DEV_WORKSPACE` | Repository root inside `/opt/data`. |
 | `AI_DEV_HOME` | Card and evidence store inside `/opt/data`. |
 | `TERMINAL_CWD` | Initial terminal directory inside `/opt/data`. Defaults to the standard workspace path. Set it too if changing `AI_DEV_WORKSPACE`. |

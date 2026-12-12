@@ -57,12 +57,17 @@ def main_repo(worktree):
     return common.parent if common.name == ".git" else common
 
 
+def identity(worktree):
+    """The email git commits under in this workspace, in lowercase: from the worktree, the account or the system."""
+    return git(worktree, "config", "--get", "user.email", check=False).stdout.decode().strip().lower()
+
+
 def attribution(worktree, base):
     """Why the commits a card adds would credit someone the project does not know, or an empty list.
 
     A commit under another identity makes the code host add a co-author line when the pull request is
     squashed. The identity git is configured with and every author already on the base branch are known."""
-    own = git(worktree, "config", "--get", "user.email", check=False).stdout.decode().strip().lower()
+    own = identity(worktree)
     if not own:
         return ["git has no user.email in this workspace, so commits cannot carry the owner's identity"]
     known = {own, *text(worktree, "log", "--format=%ae", base).lower().split()}

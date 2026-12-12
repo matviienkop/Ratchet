@@ -1079,6 +1079,43 @@ class Panel(CardCase):
                 self.assertIsNone(gate.skill_edit(tool, args, plugin))
         self.assertIsNone(gate.skill_edit("skill_manage", refused[0][1], None))
 
+    def test_native_pull_request_contract_is_refused_where_policy_checks_a_workflow(self):
+        rule = {"repository": "Example/Backend", "branch": "main", "ci_workflow": "build.yml"}
+        self.policy.write_text(json.dumps({"defaults": {}, "repos": {
+            "https://github.com/Example/Backend.git": {"delivery": "pr", "pr_ci": rule},
+            "https://github.com/example/docs.git": {"delivery": "pr"}}}))
+        refused = [
+            ("kanban_create", {"title": "t", "completion_contract": "example/backend"}),
+            ("kanban_create", {"completion_contract": "https://github.com/Example/Backend/pull/7"}),
+            ("terminal", {"command": "hermes kanban --board main create 'x' --completion-contract Example/Backend"}),
+            ("terminal", {"command": 'hermes kanban create x --completion-contract="example/backend"'}),
+            ("terminal", {"command": 'hermes kanban create "A & B; C\nmore" --completion-contract example/backend'}),
+            ("terminal", {"command": "hermes kanban create a --completion-contract local-only && "
+                                     "hermes kanban create b --completion-contract example/backend"}),
+        ]
+        for tool, args in refused:
+            with self.subTest(tool=tool, args=args):
+                message = gate.completion_contract(tool, args)
+                self.assertIn('completion_contract="local-only"', message)
+                self.assertIn("build.yml", message)
+        allowed = [
+            ("kanban_create", {"title": "t"}),
+            ("kanban_create", {"completion_contract": "local-only"}),
+            ("kanban_create", {"completion_contract": "example/docs"}),
+            ("kanban_create", {"completion_contract": "example/unregistered"}),
+            ("kanban_create", {"completion_contract": 7}),
+            ("terminal", {"command": "hermes kanban create x --completion-contract local-only"}),
+            ("terminal", {"command": "ls"}),
+            ("terminal", {"command": "grep -r -- '--completion-contract example/backend' docs"}),
+            ("kanban_create", "not a dict"),
+            ("kanban_complete", {"completion_contract": "example/backend"}),
+        ]
+        for tool, args in allowed:
+            with self.subTest(tool=tool, args=args):
+                self.assertIsNone(gate.completion_contract(tool, args))
+        self.policy.write_text("not json")
+        self.assertIsNone(gate.completion_contract(*refused[0]))
+
     def test_safety_filter_refusal_moves_the_review_to_another_provider(self):
         from ai_dev import policy, review_routes
         member = {"output": "hermes-usage", "model": "gpt-6-astra"}
@@ -1838,6 +1875,22 @@ class ProjectPreflight(CardCase):
         self.verified()
         self.assertIsNone(self.decide('kanban_request_review', 'coder'))
         self.assertEqual(preflight.run(self.card, self.repo)[0]['id'], receipt['id'])
+
+    def test_missing_git_identity_stops_preflight_before_checks_and_a_saved_receipt(self):
+        from ai_dev import preflight
+        self.configured()
+        account = self.root / "account" / ".gitconfig"
+        account.parent.mkdir()
+        account.write_text("")
+        with patch.dict(os.environ, {"HOME": str(account.parent), "XDG_CONFIG_HOME": str(account.parent / "xdg")}):
+            self.assertEqual(preflight.run(self.card, self.repo)[1], 0)
+            self.git("config", "--unset", "user.email")
+            with self.assertRaisesRegex(CardError, "user.email.*git config --global"):
+                preflight.run(self.card, self.repo)
+            self.assertEqual(len(self.card.load()["preflight_history"]), 1)
+            account.write_text("[user]\n\tname = Bot\n\temail = Bot@example.invalid\n")
+            self.assertEqual(gitio.identity(self.repo), "bot@example.invalid")
+            self.assertEqual(preflight.run(self.card, self.repo)[1], 0)
 
     def test_missing_receipt_blocks_even_existing_verification(self):
         self.contract()

@@ -249,6 +249,24 @@ class Install(unittest.TestCase):
         self.assertIsNone(check(tool_name="skill_manage", args={"operations": [{"name": "field-notes", "action": "patch"}]}))
         self.assertIsNone(check(tool_name="write_file", args={"path": str(own / "SKILL.md"), "content": "x"}))
 
+    def test_installed_plugin_keeps_a_native_contract_off_a_repository_with_pr_ci(self):
+        self.run_install()
+        module, context = self.plugin("default"), Context()
+        module.register(context)
+        check = context.hooks["pre_tool_call"]
+        policy = self.root / "policy.json"
+        policy.write_text(json.dumps({"repos": {"https://github.com/example/backend.git": {
+            "delivery": "pr", "pr_ci": {"repository": "example/backend", "branch": "main", "ci_workflow": "build.yml"}}}}))
+        with patch.dict(os.environ, {"AI_DEV_POLICY": str(policy)}):
+            os.environ.pop("HERMES_KANBAN_TASK", None)
+            refused = check(tool_name="kanban_create", args={"title": "x", "completion_contract": "example/backend"})
+            self.assertEqual(refused["action"], "block")
+            self.assertIn('completion_contract="local-only"', refused["message"])
+            self.assertIsNone(check(tool_name="kanban_create", args={"title": "x", "completion_contract": "local-only"}))
+            self.assertIsNone(check(tool_name="kanban_create", args={"title": "x"}))
+            policy.write_text("{")
+            self.assertIsNone(check(tool_name="kanban_create", args={"title": "x", "completion_contract": "example/backend"}))
+
     def test_onboarding_tools_get_the_workspace_default(self):
         self.assertEqual(self.run_install("--workspace", str(self.root / "projects")), 0)
         launcher = (self.root / "bin" / "ai-dev").read_text()

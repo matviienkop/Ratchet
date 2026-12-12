@@ -38,6 +38,22 @@ Use the project's existing database MCP gateway or a reviewed server for its act
 
 Require an account with read-only privileges scoped to the intended database/schema, preferably a replica. Confirm environment and freshness. Set statement timeout, row/time filters and project cost limits; begin with schema/metadata and aggregates. Avoid unapproved stored functions/procedures, exports, DDL/DML, grants and database provisioning tools. Do not mistake a cloud database management MCP for a read-only query connection. Preserve query ID/text reference and observed bounds, not raw credentials or unrestricted row dumps.
 
+## Measurements
+
+For a slow write statement on an authorized fixture, record the actual predicate, ORDER BY (or its absence), LIMIT, the table and index state, the data distribution and the row counts before and after. Pair `EXPLAIN` of the equivalent SELECT with the real statement's rows examined, rows affected and elapsed time from the engine's statement history; the SELECT plan is a proxy. Capture the statement's thread and event identity at once, because a short history buffer rotates. Without statement history, use the session's own handler counters before and after in the same connection, never values from other pooled sessions. An index that exists, or that the optimizer chose for a full index scan, does not show that reads or locks are bounded: check the access type and the measured scan.
+
+Keep the unit beside every value. In MySQL Performance Schema `TIMER_WAIT` is the elapsed time of the whole event in picoseconds (divide by 10^12 for seconds), not CPU time. `LOCK_TIME` is table-lock wait only, so a small value rules out neither row-lock waits nor other waits, and the difference of the two is not pure execution. `events_waits_summary_by_thread_by_event_name` accumulates over the life of a thread, idle time included, and cannot explain one statement. When only such cumulative figures survive, report the cause as unknown.
+
+For a capacity gate keep the provider's timestamped raw limit and usage in bytes and its percentage, and compute headroom from bytes before converting. Never divide decimal gigabytes by binary gibibytes. A reading taken earlier justifies a plan; a write that the owner tied to a fresh reading waits for that reading.
+
+## Elasticsearch search benchmarks
+
+1. Confirm the exact live index or alias, its document count, the mapping of the filter and sort fields, and whether the consumers that update it are running and current. A historical index with a similar name may have the sort field and lack recent data; a fast search with no hits measures nothing.
+2. Translate the production query's filters and sort into a bounded search. Keep the sample fixed and request identifiers only. Start with metadata or `size: 0`, then one small page, with an explicit timeout, and `track_total_hits` only when an exact count is needed. Do not request hundreds of thousands of hits or imitate deep pagination with a large `from`.
+3. Run the queries one after another and record the returned hits, the exact or approximate total, the index, size, sort and filters, the server's `took` when exposed and the local wall time otherwise. If the tool returns whole documents despite `_source: false`, parse the response locally and print counts and timings only.
+4. Compare equal work. An unsorted first page is not comparable with a cursor that scans and sorts the whole set before its first batch. Check order, membership, freshness after changes, deduplication and pagination separately before recommending a switch of source, and report a partial timing as partial.
+5. If the wrapper answers an opaque 400, isolate the clauses with small `size: 0` requests. Options that belong in the URL do not go into the JSON body. Stop instead of repeating a failing payload.
+
 ## Activation check
 
 1. Identify the project scope and selected server, then record `not_configured` in the inventory.
