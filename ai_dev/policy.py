@@ -119,6 +119,18 @@ def merge(base, extra):
     return result
 
 
+def pr_ci_workflows():
+    """OWNER/REPO in lowercase -> the workflow `pr_ci` checks there, over `defaults` and every repository entry."""
+    try:
+        raw = json.loads(policy_file().read_bytes())
+    except (OSError, ValueError):
+        return {}
+    entries = [raw.get("defaults"), *(raw.get("repos") or {}).values()] if isinstance(raw, dict) else []
+    rules = [entry.get("pr_ci") for entry in entries if isinstance(entry, dict)]
+    return {rule["repository"].lower(): rule.get("ci_workflow") for rule in rules
+            if isinstance(rule, dict) and isinstance(rule.get("repository"), str)}
+
+
 def load(repo=None, origin=None):
     """Defaults, then the file's `defaults`, then the entry for this repository path or origin URL."""
     path = policy_file()

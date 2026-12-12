@@ -56,6 +56,40 @@ def skill_edit(tool_name, args, plugin_dir):
             "repository through a reviewed pull request. Do not recreate the skill under another name.")
 
 
+NATIVE_CONTRACT = re.compile(r"(?:https://github\.com/)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:/pull/\d+)?")
+CLI_KANBAN = re.compile(r"\bhermes\b[\s\S]*?\bkanban\b")
+CLI_CONTRACT = re.compile(r"--completion-contract(?:\s+|=)[\"']?([^\s\"';&|]+)")
+
+
+def completion_contract(tool_name, args):
+    """Refuse a native pull-request contract for a repository whose policy has `pr_ci`.
+
+    Hermes completes such a card only on repository-required status checks, answers `missing` where the
+    branch has none, and cannot change the contract of an existing card. `pr_ci` already checks the named
+    workflow on the exact head, so the card is created `local-only`."""
+    args = args if isinstance(args, dict) else {}
+    if tool_name == "kanban_create":
+        values = [args.get("completion_contract")]
+    elif tool_name == "terminal":
+        # Every contract named in the command: a title may hold `;` or `&`, and one line may create two cards.
+        command = str(args.get("command") or "")
+        values = CLI_CONTRACT.findall(command) if CLI_KANBAN.search(command) else []
+    else:
+        return None
+    workflows = policies.pr_ci_workflows() if any(isinstance(value, str) for value in values) else {}
+    for value in values:
+        match = NATIVE_CONTRACT.fullmatch(value) if isinstance(value, str) else None
+        workflow = workflows.get(match[1].lower()) if match else None
+        if workflow:
+            break
+    else:
+        return None
+    return (f"ai-dev gate: the policy checks `{workflow}` on the pull request head of {match[1]} (`pr_ci`), and that "
+            "is the completion evidence for this repository. Create the card with completion_contract=\"local-only\". "
+            "The native OWNER/REPO contract passes only on repository-required status checks, and Hermes cannot "
+            "change it on an existing card.")
+
+
 def decide(tool_name, args, env=None, lane=None):
     """None lets the call through. A string blocks it and tells the worker what to do instead."""
     env = os.environ if env is None else env

@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 import sys
 
@@ -59,6 +60,23 @@ def persistent_path(name, default):
     return path
 
 
+def git_identity(names):
+    """The one identity commits go out under, for every place git looks for it.
+
+    Hermes runs a profile's git with HOME set to the profile's own `home` directory, so an identity in
+    /opt/data/.gitconfig alone is invisible to a worker and to the review gate of its lane."""
+    name, email = (os.environ.get(key, "").strip() for key in ("RATCHET_GIT_NAME", "RATCHET_GIT_EMAIL"))
+    if not name and not email:
+        return []
+    if not name or not email:
+        raise ValueError("Set RATCHET_GIT_NAME and RATCHET_GIT_EMAIL together")
+    # Only a `home` that exists: Hermes switches a profile's HOME to that directory as soon as it is there,
+    # which would hide credentials kept under /opt/data from a profile that works without one.
+    homes = [DATA / ("" if profile == "default" else f"profiles/{profile}") / "home" for profile in names]
+    homes = [DATA, *(home for home in homes if home.is_dir())]
+    return [(home / ".gitconfig", key, value) for home in homes for key, value in (("user.name", name), ("user.email", email))]
+
+
 def configure():
     if os.environ.get("HERMES_HOME", str(DATA)) != str(DATA):
         raise ValueError("Set HERMES_HOME=/opt/data and mount the persistent volume there")
@@ -103,18 +121,21 @@ def configure():
                                 "terminal": {"cwd": str(paths[-1])},
                                 "auxiliary": {"background_review": {"extra_tools": review_tools(config)}}})
         pending.append((path, yaml.safe_dump(config, sort_keys=False)))
+    identity = git_identity(names)
     if "--validate-only" in sys.argv:
         return
     for path in paths:
         path.mkdir(parents=True, exist_ok=True)
     for path, content in pending:
         write(path, content)
+    for path, key, value in identity:
+        subprocess.run(["git", "config", "--file", str(path), "--replace-all", key, value], check=True, capture_output=True)
 
 
 if __name__ == "__main__":
     try:
         configure()
-    except (ValueError, OSError, yaml.YAMLError) as error:
+    except (ValueError, OSError, subprocess.CalledProcessError, yaml.YAMLError) as error:
         # Parser errors can include credentials from the input document.
         message = str(error) if isinstance(error, ValueError) else type(error).__name__
         raise SystemExit(f"[ratchet] configuration failed: {message}")

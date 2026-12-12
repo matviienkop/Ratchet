@@ -2,6 +2,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import sys
 import unittest
@@ -78,6 +79,29 @@ class ContainerConfig(unittest.TestCase):
         coder.write_text("mcp_servers:\n  manual:\n    url: http://manual\n")
         self.config.configure()
         self.assertEqual(yaml.safe_load(coder.read_text())["mcp_servers"], {"manual": {"url": "http://manual"}})
+
+    def test_git_identity_reaches_the_account_and_every_profile_home(self):
+        self.config.configure()
+        self.assertFalse((self.root / ".gitconfig").exists())
+        with patch.dict(os.environ, {"RATCHET_GIT_NAME": "Bot"}), self.assertRaises(ValueError):
+            self.config.configure()
+        own = self.root / "profiles/coder/home/.gitconfig"
+        own.parent.mkdir(parents=True)
+        own.write_text("[user]\n\temail = stale@example.invalid\n\temail = older@example.invalid\n[alias]\n\tst = status\n")
+        with patch.dict(os.environ, {"RATCHET_GIT_NAME": "Bot", "RATCHET_GIT_EMAIL": "bot@example.invalid"}):
+            with patch.object(sys, "argv", ["configure.py", "--validate-only"]):
+                self.config.configure()
+            self.assertFalse((self.root / ".gitconfig").exists())
+            self.config.configure()
+            self.assertFalse((self.root / "home").exists())
+            (self.root / "home").mkdir()
+            self.config.configure()
+        for path in (self.root / ".gitconfig", self.root / "home/.gitconfig", own):
+            with self.subTest(path=path):
+                read = lambda key: subprocess.run(["git", "config", "--file", str(path), "--get-all", key],
+                                                  check=True, capture_output=True, text=True).stdout.split()
+                self.assertEqual((read("user.name"), read("user.email")), (["Bot"], ["bot@example.invalid"]))
+        self.assertIn("st = status", own.read_text())
 
     def test_rejects_invalid_input_before_writes(self):
         for value in ('[]', '{"secret":"do-not-print",', 'null'):

@@ -77,6 +77,12 @@ def run(card, workspace, rerun=False):
         config = settings.get("preflight")
         if config is None:
             raise CardError("Ask the planner to configure project preflight checks, then run ai-dev-card preflight.")
+        if not gitio.identity(workspace):
+            # The review gate refuses a card whose commits carry no known identity; say so before the first edit.
+            raise CardError("git has no user.email in this workspace, so the review gate would refuse this card's "
+                            "commits. Set the account identity the owner gave this bot (`git config --global "
+                            "user.name NAME` and `git config --global user.email ADDRESS`, see INSTALL.md), then "
+                            "run ai-dev-card preflight again. Commits that already carry that identity stay as they are.")
         sig = signature(state, settings)
         previous = state.get("preflight")
         if previous and previous.get("signature") == sig and not rerun:

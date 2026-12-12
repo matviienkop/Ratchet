@@ -35,6 +35,17 @@ def check(tool_name=None, args=None, **_):
             logging.getLogger(__name__).warning("Skill edit check failed: %s", type(error).__name__)
             return None
         return {"action": "block", "message": message} if message else None
+    if tool_name in ("kanban_create", "terminal"):
+        try:
+            named = tool_name == "kanban_create" or "--completion-contract" in str(args.get("command") or "")
+            message = _gate().completion_contract(tool_name, args) if named else None
+        except Exception as error:
+            # An unreadable policy must not stop the planner from creating cards; the gate still checks completion.
+            import logging
+            logging.getLogger(__name__).warning("Completion contract check failed: %s", type(error).__name__)
+            message = None
+        if message:
+            return {"action": "block", "message": message}
     if not os.environ.get("HERMES_KANBAN_TASK"):
         return None
     if tool_name == "terminal":
